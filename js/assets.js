@@ -4,24 +4,28 @@
  *  when index.html is opened straight from disk (no server needed). */
 const Assets = (() => {
   const IMAGES = [
-    'background', 'background_line', 'score_card', 'card_wash', 'drop_zone', 'shop_sign', 'congratulations', 'youlose',
+    'background', 'background_line', 'score_card', 'drop_zone', 'shop_sign', 'congratulations', 'youlose',
     'dice_bg_standard', 'dice_bg_mult', 'dice_bg_add', 'dice_bg_gold', 'dice_bg_echo', 'dice_shadow',
     'dice_face_1', 'dice_face_2', 'dice_face_3', 'dice_face_4', 'dice_face_5', 'dice_face_6',
-    'button_roll0', 'button_roll1', 'button_roll2', 'button_roll3', 'button_next_round',
-    'button_score', 'button_cancel', 'button_reroll',
+    'button_blank', 'roll_pips_1', 'roll_pips_2', 'roll_pips_3',
     'brush_a', 'brush_m', 'brush_g', 'brush_e', 'brush_l',
+    'bucket_m', 'bucket_a', 'bucket_e', 'bucket_g', 'bucket_l',
     'score_add', 'score_again', ...[1, 2, 3, 4, 5, 6].flatMap(n => ['s', 'm', 'g'].map(t => `score_${t}${n}`)),
   ];
   const MUSIC = { theme: 'knoedel_theme.mp3', shop: 'knoedel_shop_theme.mp3' };
 
   // Rotation centres in image pixels where they are not simply the image centre.
-  const CENTERS = { score_card: [1826, 988], button_roll0: [385, 136], button_roll1: [385, 136],
-                    button_roll2: [385, 136], button_roll3: [385, 136] };
+  const CENTERS = { score_card: [915, 496] };   // image px of the stage origin
   // Images supplied at 1x instead of the usual 2x (drawn at the same on-screen size).
-  const ONE_X = new Set(['dice_bg_echo', 'brush_e', 'brush_l', 'score_again']);
+  const ONE_X = new Set(['dice_bg_standard', 'dice_bg_add', 'dice_bg_mult', 'dice_bg_gold', 'dice_bg_echo',
+                         'brush_e', 'brush_l', 'bucket_m', 'bucket_a', 'bucket_e', 'bucket_g', 'bucket_l', 'score_again', 'button_blank', 'roll_pips_1', 'roll_pips_2', 'roll_pips_3', 'score_card']);
   const SVG_SIZE = { drop_zone: [168.58, 305.65] };   // stage px at 100%
 
-  const images = {}, buffers = {}, music = {};
+  const images = {}, buffers = {}, music = {}, musicGain = {};
+  // Phones (iOS especially) ignore HTMLAudioElement.volume (it is always 1), so the music volume goes through Web Audio gain
+  // nodes there. Opened straight from disk (file://) the browser would mute a media element routed into Web Audio, so that
+  // case keeps using element.volume, which desktop browsers honour.
+  const MUSIC_VIA_GRAPH = location.protocol !== 'file:';
   const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
   const loadImage = name => new Promise((resolve, reject) => {
@@ -34,14 +38,22 @@ const Assets = (() => {
 
   async function load() {
     await Promise.all(IMAGES.map(loadImage));
-    await document.fonts.load(`24px "Permanent Marker"`).catch(() => {});
+    await Fonts.load();
     await Promise.all(Object.entries(SFX_DATA).map(async ([key, uri]) => {
       try { buffers[key] = await decode(uri); } catch (e) { console.warn('could not decode sound', key, e); }
     }));
     for (const [key, file] of Object.entries(MUSIC)) {
       music[key] = new Audio(`assets/sfx/${file}`);
       music[key].loop = true;
-      music[key].volume = 0;
+      music[key].preload = 'auto';
+      if (MUSIC_VIA_GRAPH) {
+        music[key].volume = 1;
+        musicGain[key] = audioCtx.createGain();
+        musicGain[key].gain.value = 0;
+        audioCtx.createMediaElementSource(music[key]).connect(musicGain[key]).connect(audioCtx.destination);
+      } else {
+        music[key].volume = 0;
+      }
     }
   }
 
@@ -74,7 +86,10 @@ const Assets = (() => {
   }
 
   function startMusic() { audioCtx.resume(); Object.values(music).forEach(a => a.play().catch(() => {})); }
-  function setMusicVolume(key, v) { music[key].volume = Math.max(0, Math.min(1, v)); }
+  function setMusicVolume(key, v) {
+    v = Math.max(0, Math.min(1, v));
+    if (musicGain[key]) musicGain[key].gain.value = v; else music[key].volume = v;
+  }
 
   function meta(name) {
     const img = images[name];

@@ -36,31 +36,93 @@ const Gfx = (() => {
     ctx.restore();
   }
 
-  /** Draws a rectangle cut out of a costume. (sx, sy, sw, sh) are image pixels; (x, y) is the top-left
-   *  corner on stage, w/h the stage size to draw at. */
-  function slice(name, sxp, syp, sw, sh, x, y, w, h, alpha = 1) {
-    const m = Assets.meta(name);
+  /** Text centred on (x, y): horizontally, and vertically on the height of capital letters so every font lines up.
+   *  maxWidth (stage px, optional) shrinks the text to fit; scale (optional) is applied on top of that. */
+  function text(str, x, y, sizePct, color, { rot = 0, alpha = 1, outline = null, maxWidth = 0, font = 'main', scale = 1 } = {}) {
     ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.drawImage(m.img, sxp, syp, sw, sh, sx(x), sy(y), w, h);
-    ctx.restore();
-  }
-
-  /** Marker text like the TurboWarp text sprites: centred on (x, y). */
-  function text(str, x, y, sizePct, color, { rot = 0, alpha = 1, outline = null } = {}) {
-    ctx.save();
-    ctx.font = `${CFG.FONT_BASE_PX * sizePct / 100}px ${CFG.FONT}`;
+    let px = CFG.FONT_BASE_PX * sizePct / 100;
+    ctx.font = Fonts.css(px, font);
+    str = String(str);
+    if (maxWidth) {
+      const w = ctx.measureText(str).width;
+      if (w > maxWidth) { px *= maxWidth / w; ctx.font = Fonts.css(px, font); }
+    }
+    if (scale !== 1) { px *= scale; ctx.font = Fonts.css(px, font); }      // applied after the fit, so a too-big size spills out instead of being squeezed back
+    const capAscent = ctx.measureText('H').actualBoundingBoxAscent || px * 0.7;
     ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    ctx.textBaseline = 'alphabetic';
     ctx.globalAlpha = alpha;
     ctx.translate(sx(x), sy(y));
     ctx.rotate(rot);
     if (outline) {
       ctx.lineJoin = 'round'; ctx.lineWidth = outline.width; ctx.strokeStyle = outline.color;
-      ctx.strokeText(String(str), 0, 0);
+      ctx.strokeText(str, 0, capAscent / 2);
     }
     ctx.fillStyle = color;
-    ctx.fillText(String(str), 0, 0);
+    ctx.fillText(str, 0, capAscent / 2);
+    ctx.restore();
+  }
+
+  /** Mixes a #rrggbb colour toward white (amount 0-1), used for the hover glow on text. */
+  function lighten(hex, amount) {
+    const n = parseInt(hex.slice(1), 16), mix = c => Math.round(c + (255 - c) * Math.min(1, amount));
+    return `rgb(${mix(n >> 16)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
+  }
+
+  /** Splits "Count All <r>1</r>s\nline two" into lines of {t, accent, small} pieces. */
+  function parseRich(str) {
+    return String(str).split('\n').map(line => {
+      const segs = []; let accent = false, small = false;
+      for (const part of line.split(/(<\/?[rs]>)/)) {
+        if (part === '<r>') accent = true; else if (part === '</r>') accent = false;
+        else if (part === '<s>') small = true; else if (part === '</s>') small = false;
+        else if (part) segs.push({ t: part, accent, small });
+      }
+      return segs;
+    });
+  }
+
+  /** Multi-line text with light markup, centred on (x, y). The whole block shrinks to fit maxWidth.
+   *  Only used on the score card, hence the card font by default. */
+  function richText(str, x, y, sizePct, color, { accent = color, alpha = 1, maxWidth = 0, lineHeight = 1.12, smallScale = 0.62, font = 'card', scale = 1 } = {}) {
+    const lines = parseRich(str);
+    let px = CFG.FONT_BASE_PX * sizePct / 100;
+    const scaleOf = seg => seg.small ? smallScale : 1;
+    const widthOf = (segs, p) => segs.reduce((w, sg) => { ctx.font = Fonts.css(p * scaleOf(sg), font); return w + ctx.measureText(sg.t).width; }, 0);
+    ctx.save();
+    if (maxWidth) {
+      const widest = Math.max(...lines.map(l => widthOf(l, px)));
+      if (widest > maxWidth) px *= maxWidth / widest;
+    }
+    px *= scale;                                                   // after the fit, like in text()
+    const linePx = l => px * Math.max(...l.map(scaleOf));          // a line is as big as its biggest piece
+    const centres = [0];                                           // line centres, downwards, from the first line
+    for (let i = 1; i < lines.length; i++) centres.push(centres[i - 1] + lineHeight * (linePx(lines[i - 1]) + linePx(lines[i])) / 2);
+    const shift = centres[centres.length - 1] / 2;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.globalAlpha = alpha;
+    lines.forEach((segs, i) => {
+      ctx.font = Fonts.css(linePx(segs), font);
+      const cap = ctx.measureText('H').actualBoundingBoxAscent || linePx(segs) * 0.7;
+      let cx = sx(x) - widthOf(segs, px) / 2;
+      const base = sy(y) + centres[i] - shift + cap / 2;
+      for (const sg of segs) {
+        ctx.font = Fonts.css(px * scaleOf(sg), font);
+        ctx.fillStyle = sg.accent ? accent : color;
+        ctx.fillText(sg.t, cx, base);
+        cx += ctx.measureText(sg.t).width;
+      }
+    });
+    ctx.restore();
+  }
+
+  /** Small plain system-font label for debug/temporary UI (left-aligned at x, y). */
+  function label(str, x, y, color = '#42261f', px = 22) {
+    ctx.save();
+    ctx.font = `${px}px sans-serif`;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(str, sx(x), sy(y));
     ctx.restore();
   }
 
@@ -85,5 +147,5 @@ const Gfx = (() => {
 
   function overlay(alpha) { rect(0, 0, CFG.STAGE_W, CFG.STAGE_H, '#1c100c', alpha); }
 
-  return { init, sprite, slice, text, canvas, rect, overlay };
+  return { init, sprite, text, richText, lighten, label, canvas, rect, overlay };
 })();

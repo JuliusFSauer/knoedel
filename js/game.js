@@ -11,9 +11,21 @@ const easeOutBack = t => { const c = 1.9; return 1 + (c + 1) * Math.pow(t - 1, 3
 const pickFrom = list => list[Math.floor(Math.random() * list.length)];
 const pitchJitter = () => rand(-15, 15);
 
-function slotPos(slot, diceCount) {
+function slotPos(slot, diceCount, shop = false) {
+  if (shop && slot < CFG.HAND_SLOTS) return shopSlotPos(slot, diceCount);
   if (slot < CFG.HAND_SLOTS) return { x: (diceCount - 5) * -80 + CFG.SLOT_SPACING * slot, y: CFG.HAND_Y };
   return { x: CFG.SLOT_SPACING * (slot - CFG.HAND_SLOTS), y: CFG.SCORE_Y };
+}
+
+/** The shop shows all dice in the hand slots: one centred row for up to 5 dice, otherwise two centred rows where
+ *  the top row (slots first) holds the extra die when the count is odd. */
+function shopSlotPos(slot, diceCount) {
+  const S = CFG.SHOP_DICE;
+  const top = diceCount > 5 ? Math.ceil(diceCount / 2) : 0;
+  const inTop = slot < top;
+  const inRow = inTop ? top : diceCount - top;
+  const i = inTop ? slot : slot - top;
+  return { x: S.centerX + (i - (inRow - 1) / 2) * CFG.SLOT_SPACING, y: inTop ? S.topY : S.bottomY };
 }
 const cardValueY = i => i <= 6 ? 444 - 60 * (i - 1) : i <= 13 ? -36 - 60 * (i - 7) : ({ 14: 84, 15: 24, 16: -460 })[i];
 const selectBarY = i => i <= 6 ? 450 - 60 * (i - 1) : -30 - 60 * (i - 7);
@@ -42,7 +54,8 @@ class Die {
 class ShopItem {
   constructor(pos) {
     this.home = pos; this.x = pos.x; this.y = pos.y;
-    this.type = null;                                   // 'A' | 'M' | 'G' | 'E' | 'L' | null (sold / empty)
+    this.kind = 'brush';                                // 'brush' (paints the showing side) | 'bucket' (paints all six sides) | 'die' (an extra die)
+    this.type = null;                                   // 'A' | 'M' | 'G' | 'E' | 'L' | 'D' (die) | null (sold / empty)
     this.price = 0;
     this.size = 100; this.dragging = false; this.grab = { x: 0, y: 0 };
   }
@@ -98,7 +111,7 @@ class Game {
     this.slots = Array(CFG.SLOT_COUNT).fill(null);
     this.dice.forEach((d, i) => {
       d.face = 0; d.slot = i; this.slots[i] = d; d.dragging = false; d.primed = 0;
-      const p = slotPos(i, this.diceCount);
+      const p = this.slotXY(i);
       d.x = d.oldX = p.x; d.y = p.y; d.rot = 0;
     });
   }
@@ -108,7 +121,7 @@ class Game {
     for (const d of this.dice) {
       if (d.inScoringRow) continue;
       d.face = rand(1, 6);
-      const p = slotPos(d.slot, this.diceCount);
+      const p = this.slotXY(d.slot);
       d.x = p.x - 260; d.y = p.y + 50; d.size = 30;
     }
   }
@@ -131,13 +144,56 @@ class Game {
   }
 
   rerollShop() {
-    const types = Object.keys(CFG.BRUSHES);
-    const total = types.reduce((sum, t) => sum + CFG.BRUSHES[t].weight, 0);
+    // every item is a brush or a bucket of one of the kinds in CFG.BRUSHES; buckets are pricier and much rarer
+    const pool = Object.entries(CFG.BRUSHES).flatMap(([type, b]) => [
+      { kind: 'brush',  type, price: b.price,                              weight: b.weight },
+      { kind: 'bucket', type, price: b.price * CFG.BUCKET_PRICE_FACTOR,    weight: b.weight * CFG.BUCKET_WEIGHT_FACTOR },
+    ]);
+    const dieOffered = this.diceCount < CFG.HAND_SLOTS;  // an extra die can show up (at most once) while there is room in the hand
+    if (dieOffered) pool.push({ kind: 'die', type: 'D', price: this.dieItemPrice, weight: CFG.DIE_ITEM.weight });
+    let dieTaken = false;
     for (const it of this.items) {
+      const choices = dieTaken ? pool.filter(p => p.kind !== 'die') : pool;
+      const total = choices.reduce((sum, p) => sum + p.weight, 0);
       let roll = Math.random() * total;
-      it.type = types.find(t => (roll -= CFG.BRUSHES[t].weight) < 0);
-      it.price = CFG.BRUSHES[it.type].price + rand(-CFG.PRICE_VARIATION, CFG.PRICE_VARIATION);
+      const pick = choices.find(p => (roll -= p.weight) < 0) || choices[choices.length - 1];
+      it.kind = pick.kind;
+      it.type = pick.type;
+      it.price = pick.kind === 'die' ? pick.price : pick.price + rand(-CFG.PRICE_VARIATION, CFG.PRICE_VARIATION);
+      if (pick.kind === 'die') dieTaken = true;
     }
+  }
+
+  /** 40 for the first extra die, 10 more for each following one. */
+  get dieItemPrice() { return CFG.DIE_ITEM.firstPrice + CFG.DIE_ITEM.priceStep * Math.max(0, this.diceCount - CFG.DICE_COUNT); }
+
+  /** Hit half-extent of a shop item (a die icon is as big as a real die at its size). */
+  itemHalf(it) { return (it.kind === 'die' ? CFG.DIE_HALF_EXTENT : 118) * it.size / 100; }
+  /** Size (%) an item rests at / grows to when hovered. */
+  itemRestSize(it) { return it.kind === 'die' ? CFG.DIE_SIZE * CFG.DIE_ITEM.scale : 100; }
+
+  /** The die count changed while the shop is open (debug key): keep a die item's price right, drop it once the hand is full. */
+  refreshDieItems() {
+    for (const it of this.items) {
+      if (it.kind !== 'die' || !it.type) continue;
+      if (this.diceCount >= CFG.HAND_SLOTS) it.type = null; else it.price = this.dieItemPrice;
+    }
+  }
+
+  /** Buys the extra die: it appears exactly where (and as big as) the dragged icon was, showing a 5, and glides to its slot. */
+  buyDie(it) {
+    const die = new Die(this.diceCount);
+    this.dice.push(die);
+    this.diceCount++;
+    die.slot = this.diceCount - 1;                      // in the shop the hand slots are always filled from the left, so this one is free
+    this.slots[die.slot] = die;
+    die.face = CFG.DIE_ITEM.face;
+    die.x = die.oldX = it.x; die.y = it.y;              // same position, no tilt, same size as the icon: the swap is invisible
+    die.size = it.size;
+    this.gold -= it.price;
+    it.type = null;
+    this.refreshDieItems();                             // other die items (there are none) / price follow the new count
+    Assets.play('buy');
   }
 
   endGame() { this.phase = 'end'; this.endTimer = 0; }
@@ -155,13 +211,19 @@ class Game {
   dieVisible(d) { return d.face > 0 && this.phase !== 'finalScore' && this.phase !== 'end'; }
   dieHit(d, m) { return this.rolls !== CFG.ROLLS_PER_MOVE && inRect(m, d.x, d.y, CFG.DIE_HALF_EXTENT * d.size / 100, CFG.DIE_HALF_EXTENT * d.size / 100); }
 
+  /** Buckets are drawn (and clicked) a bit higher than a brush at the same resting spot, see CFG.BUCKET_ART_DY. */
+  artDY(it) { return it.kind === 'bucket' ? CFG.BUCKET_ART_DY : 0; }
+
+  /** Where a slot is right now: the shop lays the dice out differently from the game. */
+  slotXY(slot) { return slotPos(slot, this.diceCount, this.phase === 'shop'); }
+
   /** Which drop zone (slot index) is under the pointer? */
   zoneAt(m) {
     let hit = -1;
     for (let s = 0; s < CFG.SLOT_COUNT; s++) {
       if (s < CFG.HAND_SLOTS ? s >= this.diceCount : (this.phase === 'finalScore' || this.phase === 'shop')) continue;
-      const p = slotPos(s, this.diceCount);
-      if (inRect(m, p.x, p.y, 168.58 * 0.8 / 2, 305.65 * 0.8 / 2)) hit = s;
+      const p = this.slotXY(s);
+      if (inRect(m, p.x, p.y, CFG.ZONE_HIT.w / 2, (this.phase === 'shop' ? CFG.SHOP_DICE.zoneH : CFG.ZONE_HIT.h) / 2)) hit = s;
     }
     return hit;
   }
@@ -180,6 +242,14 @@ class Game {
     const up = e => { toStage(e); if (this.mouse.down) { this.mouse.down = false; this.onUp(); } };
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
+    window.addEventListener('keydown', e => {
+      if (CFG.DEBUG && e.ctrlKey && (e.code === 'Quote' || e.key === 'ä' || e.key === 'Ä')) {   // Ctrl+Ä (the key right of ö)
+        e.preventDefault(); this.debugLastMove(); return;
+      }
+      if (CFG.DEBUG && e.ctrlKey && (e.code === 'Semicolon' || e.key === 'ö' || e.key === 'Ö')) {   // Ctrl+Ö (the key left of Ä)
+        e.preventDefault(); this.debugAddDie(); return;
+      }
+    });
   }
 
   onDown() {
@@ -197,7 +267,7 @@ class Game {
     // shop
     if (this.phase === 'shop') {
       for (const it of this.items) {
-        if (it.type && this.gold >= it.price && inRect(m, it.x, it.y, 118 * it.size / 100, 118 * it.size / 100)) {
+        if (it.type && this.gold >= it.price && inRect(m, it.x, it.y + this.artDY(it), this.itemHalf(it), this.itemHalf(it))) {
           it.dragging = true; it.grab = { x: m.x - it.x, y: m.y - it.y }; return;
         }
       }
@@ -215,7 +285,7 @@ class Game {
       }
     }
     // roll / next round button
-    const rb = CFG.ROLL_BUTTON;
+    const rb = this.phase === 'shop' ? CFG.NEXT_ROUND_POS : CFG.ROLL_BUTTON;
     if (this.rollButtonVisible && inRect(m, rb.x, rb.y, CFG.BUTTON_HALF.w, CFG.BUTTON_HALF.h)) {
       if (this.phase === 'shop') this.startRound();
       else if (this.canRoll) { this.rolls--; Assets.play('dice', pitchJitter()); this.rollDice(); }
@@ -254,18 +324,57 @@ class Game {
     for (const it of this.items) {
       if (!it.dragging) continue;
       it.dragging = false;
+      if (it.kind === 'die') {                                                    // an extra die: dropped on the dice area = bought
+        const D = CFG.DIE_ITEM.drop;
+        if (it.type && this.phase === 'shop' && this.gold >= it.price && this.diceCount < CFG.HAND_SLOTS && inRect(m, D.x, D.y, D.hw, D.hh)) this.buyDie(it);
+        continue;
+      }
       const zone = this.zoneAt(m);
       const die = zone >= 0 ? this.slots[zone] : null;
       if (die && die.face > 0 && it.type && this.phase === 'shop' && this.gold >= it.price) {
-        const type = it.type === 'L' ? pickFrom(CFG.LUCKY_TYPES) : it.type;     // lucky = random enhanced face
-        die.faces[die.face - 1] = type + die.faces[die.face - 1][1];             // repaint the showing face
+        const bucket = it.kind === 'bucket';
+        const sides = bucket ? [0, 1, 2, 3, 4, 5] : [die.face - 1];               // a brush repaints the showing side, a bucket all six
+        for (const i of sides) {
+          const type = it.type === 'L' ? pickFrom(CFG.LUCKY_TYPES) : it.type;     // lucky = random enhanced face (per side for a bucket)
+          die.faces[i] = type + die.faces[i][1];
+        }
         this.gold -= it.price;
         Assets.play('buy');
         die.pulse = 0;                                                           // same reaction as when scored
-        Chalk.burst(die.x, die.y, type, CFG.BURST_EFFECT, 1.25);
+        Chalk.burst(die.x, die.y, die.code[0], bucket ? CFG.BURST_BUCKET : CFG.BURST_EFFECT, bucket ? 1.6 : 1.25);
         it.type = null;
       }
     }
+  }
+
+  /** DEBUG (Ctrl+Ä): the next move that gets scored is the last one of the round, so the shop is one move away. */
+  debugLastMove() {
+    if (!['roll', 'select', 'score', 'scoreDone'].includes(this.phase)) return;
+    this.movesLeft = 1;
+    this.debugNote = { text: 'DEBUG: the next scored move ends the round', t: 0 };
+  }
+
+  /** DEBUG (Ctrl+Ö): gives the player one more die for the rest of the run (a new run starts with CFG.DICE_COUNT again).
+   *  The most the hand row can hold is CFG.HAND_SLOTS (9). The scoring row always has 5 slots, so extra dice
+   *  are extra choices, not extra scored dice. */
+  debugAddDie() {
+    if (this.diceCount >= CFG.HAND_SLOTS) {
+      this.debugNote = { text: `DEBUG: already at the maximum of ${CFG.HAND_SLOTS} dice`, t: 0 };
+      return;
+    }
+    const die = new Die(this.diceCount);
+    this.dice.push(die);
+    this.diceCount++;
+    die.slot = this.slots.findIndex((d, s) => s < this.diceCount && !d);    // first free hand slot (there is always one)
+    this.slots[die.slot] = die;
+    const p = this.slotXY(die.slot);
+    if (this.dice.some(d => d !== die && d.face > 0)) {   // the other dice are showing: roll the new one in like the rest
+      die.face = rand(1, 6); die.x = p.x - 260; die.y = p.y + 50; die.size = 30;
+    } else {                                              // not rolled yet this move: it waits like the others
+      die.x = die.oldX = p.x; die.y = p.y;
+    }
+    if (this.phase === 'shop') this.refreshDieItems();
+    this.debugNote = { text: `DEBUG: added a die (${this.diceCount}/${CFG.HAND_SLOTS})`, t: 0 };
   }
 
   /** Clicking a die sends it to the first free slot (from the left) of the other row. */
@@ -297,6 +406,7 @@ class Game {
     this.dice.forEach(d => this.updateDie(d));
     this.items.forEach(it => this.updateItem(it, dt));
     this.updateGrayOut();
+    if (this.debugNote && (this.debugNote.t += dt) > 3) this.debugNote = null;
     this.updatePopups(dt);
     Chalk.update(dt);
     if (this.notice && (this.notice.t += dt) > CFG.FAIL_TEXT_TIME) this.notice = null;
@@ -366,7 +476,7 @@ class Game {
 
   updateDie(d) {
     const m = this.mouse;
-    const home = slotPos(d.slot, this.diceCount);
+    const home = this.slotXY(d.slot);
     if (d.dragging) {
       d.x = m.x - d.grab.x; d.y = m.y - d.grab.y;
     } else {
@@ -387,8 +497,8 @@ class Game {
 
   updateItem(it, dt) {
     if (this.phase !== 'shop') return;
-    const hover = it.type && inRect(this.mouse, it.x, it.y, 118 * it.size / 100, 118 * it.size / 100);
-    it.size = lerp(it.size, hover ? 120 : 100, 0.2);
+    const hover = it.type && inRect(this.mouse, it.x, it.y + this.artDY(it), this.itemHalf(it), this.itemHalf(it));
+    it.size = lerp(it.size, this.itemRestSize(it) * (hover ? 1.2 : 1), 0.2);
     if (it.dragging) { it.x = this.mouse.x - it.grab.x; it.y = this.mouse.y - it.grab.y; }
     else { it.x = lerp(it.x, it.home.x, 1 / 9); it.y = lerp(it.y, it.home.y, 1 / 9); }
   }
@@ -426,33 +536,30 @@ class Game {
   draw() {
     const m = this.mouse, shop = this.phase === 'shop';
     Gfx.sprite('background', 0, 0);
-    if (!this.started) { this.drawStartScreen(); return; }
+    if (!this.started) { this.drawStartScreen(); this.drawDebugNote(); return; }
+    if (shop) this.drawShopPrices();                    // price tags sit on the very back layer, behind everything else
 
     this.dice.forEach(d => {
       if (!this.dieVisible(d)) return;
       const fx = this.dieFx(d);
       Gfx.sprite('dice_shadow', d.x + 15 + fx.dx, d.y - 20 + fx.dy, { size: d.size * fx.scale, dir: 90 + d.rot + fx.rot, ghost: 50 });
     });
-    if (this.gridVisible) Gfx.sprite('background_line', 0, 0);
+    if (this.gridVisible) Gfx.sprite('background_line', 0, CFG.LINE_SHIFT_Y);
     this.popups.forEach(p => this.drawPopup(p));
     this.drawZones();
-    if (this.gridVisible) { Gfx.sprite('score_card', 0, 0); this.drawGrayOut(); }
+    if (this.gridVisible) { Gfx.sprite('score_card', 0, 0); this.drawCardText(); }
     Chalk.draw(true);                                   // chalk that spawned behind the dice
     this.drawDice();
     Chalk.draw(false);
 
     // buttons
     if (this.rollButtonVisible) {
-      const rb = CFG.ROLL_BUTTON;
-      const hover = inRect(m, rb.x, rb.y, CFG.BUTTON_HALF.w, CFG.BUTTON_HALF.h);
-      Gfx.sprite(shop ? 'button_next_round' : `button_roll${this.rolls}`, rb.x, rb.y,
-        { ghost: shop || this.canRoll ? 0 : 50, brightness: hover ? 5 : 0 });
+      if (shop) this.drawButton(Text.t('nextRound'), CFG.NEXT_ROUND_POS, { hover: 5 });
+      else this.drawButton(Text.t('roll'), CFG.ROLL_BUTTON, { ghost: this.canRoll ? 0 : 50, hover: 5, pips: this.rolls });
     }
     if (this.scoreButtonVisible) {
-      const sb = CFG.SCORE_BUTTON;
-      const hover = inRect(m, sb.x, sb.y, CFG.BUTTON_HALF.w, CFG.BUTTON_HALF.h);
-      Gfx.sprite(this.phase === 'roll' ? 'button_score' : 'button_cancel', sb.x, sb.y,
-        { ghost: this.scoringRowEmpty ? 50 : 0, brightness: hover ? 5 : 0 });
+      this.drawButton(Text.t(this.phase === 'roll' ? 'score' : 'cancel'), CFG.SCORE_BUTTON,
+        { ghost: this.scoringRowEmpty ? 50 : 0, hover: 5 });
     }
     if (this.phase === 'select') this.drawSelectBars();
 
@@ -464,13 +571,33 @@ class Game {
     Gfx.text(`Round ${this.round}/${CFG.ROUNDS}`, CFG.ROUND_TEXT.x, CFG.ROUND_TEXT.y, 200, I);
     Gfx.text('Score to Count Down: ' + Math.max(0, this.countDown), CFG.COUNTDOWN_TEXT.x, CFG.COUNTDOWN_TEXT.y, 300, I);
     if (this.gridVisible) {
-      for (let i = 1; i <= 16; i++) if (this.card[i] !== null) Gfx.text(this.card[i], CFG.CARD_VALUE_X, cardValueY(i), 150, CFG.COLORS.card);
+      for (let i = 1; i <= 16; i++) if (this.card[i] !== null) Gfx.text(this.card[i], CFG.CARD_VALUE_X, cardValueY(i) + CFG.CARD_VALUE_DY, 150, CFG.COLORS.card, { font: 'card', scale: CFG.CARD_TEXT.scale });
     }
 
     if (this.notice) this.drawNotice(this.notice);
     if (shop) this.drawShop();
     if (this.phase === 'end') Gfx.sprite(this.countDown < 1 ? 'congratulations' : 'youlose', 0, 0);
     if (this.phase === 'end' && this.endTimer > 1.5) Gfx.text('click to play again', 0, -480, 120, '#fff');
+    this.drawDebugNote();
+  }
+
+  /** A text-less button texture plus its label. `hover` = brightness added while the pointer is over it,
+   *  `pips` (roll button only) = number of "rolls left" dashes drawn under the label. */
+  drawButton(label, pos, { ghost = 0, hover = 0, pips = -1 } = {}) {
+    const B = CFG.BUTTON_TEXT, H = CFG.BUTTON_HALF;
+    const over = hover && inRect(this.mouse, pos.x, pos.y, H.w, H.h);
+    const alpha = 1 - ghost / 100;
+    Gfx.sprite('button_blank', pos.x, pos.y, { ghost, brightness: over ? hover : 0 });
+    const withPips = pips >= 0;
+    const scale = label.length >= B.longFrom ? B.longScale : B.shortScale;      // long labels get a smaller size so they still fit
+    const ink = over ? Gfx.lighten(CFG.COLORS.button, hover / 100 * 1.2) : CFG.COLORS.button;   // same glow as the texture
+    Gfx.text(label, pos.x, pos.y + B.dy + (withPips ? CFG.ROLL_PIPS.dy : 0), B.size, ink, { alpha, maxWidth: B.maxWidth, scale });
+    if (pips > 0) Gfx.sprite('roll_pips_' + pips, pos.x, pos.y, { ghost, brightness: over ? hover : 0 });   // same size as the button texture
+  }
+
+  /** Short debug message (bottom left), see debugLastMove. */
+  drawDebugNote() {
+    if (this.debugNote) Gfx.label(this.debugNote.text, -940, 515, 'rgba(255,255,255,0.95)');
   }
 
   drawStartScreen() {
@@ -479,21 +606,32 @@ class Game {
     Gfx.text('click to start', 0, -80, 300, CFG.COLORS.card);
   }
 
-  /** Washes the lettering of a row's name cell with its own background colour (see tools/make_card_wash.py). */
-  drawGrayOut() {
-    const W = CFG.CARD_WASH, cx = 1826, cy = 988;       // score_card's rotation centre, image px
+  /** Row names (greyed out while the dice can't fill the row) and descriptions, printed on the text-free card. */
+  drawCardText() {
+    const C = CFG.CARD_TEXT, ink = CFG.COLORS.cardText, accent = CFG.COLORS.cardAccent;
+    const bonusAt = { bonus: CFG.UPPER_BONUS, at: CFG.UPPER_BONUS_AT };
+    const rows = [];
     for (let i = 1; i <= 13; i++) {
-      if (this.gray[i] < 0.01) continue;
-      const top = i <= 6 ? 28 + W.rowH * (i - 1) : 988 + W.rowH * (i - 7);
-      Gfx.slice('card_wash', 0, (i - 1) * W.rowH, W.imgW, W.rowH,
-        (W.imgX - cx) / 2, (cy - top) / 2, W.imgW / 2, W.rowH / 2, this.gray[i] * CFG.GRAYOUT_ALPHA);
+      const cat = Scoring.CATEGORIES[i];
+      const desc = i <= Scoring.UPPER ? Text.t('descUpper', { n: i })
+        : cat.bonus ? Text.t('descAllBonus', { bonus: cat.bonus }) : Text.t('descAll');
+      rows.push({ y: selectBarY(i) + C.rowOffset, name: Text.t('cat' + i), desc, gray: this.gray[i] });
+    }
+    rows.push({ y: C.totalY, name: Text.t('cardTotal'), desc: Text.t('cardTotalDesc') });
+    rows.push({ y: C.bonusY, name: Text.t('cardBonus'), desc: Text.t('cardBonusDesc', bonusAt) });
+    rows.push({ y: C.grandY, name: Text.t('cardGrand'), desc: Text.t('cardGrandDesc') });
+    for (const r of rows) {
+      const nameSize = r.name.includes('\n') ? C.nameMulti : C.nameSingle;
+      const alpha = 1 - CFG.GRAYOUT_ALPHA * (r.gray || 0);
+      Gfx.richText(r.name, C.nameX, r.y, nameSize, ink, { scale: C.scale, alpha, maxWidth: C.nameMaxW, lineHeight: C.lineHeight, smallScale: C.smallScale });
+      Gfx.richText(r.desc, C.descX, r.y, C.desc, ink, { scale: C.scale, accent, maxWidth: C.descMaxW, lineHeight: C.lineHeight, smallScale: C.smallScale });
     }
   }
 
   drawZones() {
     for (let s = 0; s < CFG.SLOT_COUNT; s++) {
       if (s < CFG.HAND_SLOTS ? s >= this.diceCount : (this.phase === 'finalScore' || this.phase === 'shop')) continue;
-      const p = slotPos(s, this.diceCount);
+      const p = this.slotXY(s);
       Gfx.sprite('drop_zone', p.x, p.y, { size: 80, ghost: 60 });
     }
   }
@@ -551,21 +689,36 @@ class Game {
     }
   }
 
+  /** Price tags: drawn first (right after the background) so every other shop element covers them. */
+  drawShopPrices() {
+    for (const it of this.items) {
+      if (!it.type) continue;
+      const tag = it.kind === 'bucket' ? CFG.BUCKET_PRICE_TEXT : it.kind === 'die' ? CFG.DIE_ITEM.priceText : CFG.PRICE_TEXT;
+      const text = CFG.PRICE_TEXT.size;
+      const affordable = this.gold >= it.price;
+      Gfx.text('$' + it.price, it.home.x + tag.dx, it.home.y + tag.dy, text, CFG.COLORS.outline, { alpha: affordable ? 1 : 0.5 });   // stays put while the brush is dragged
+    }
+  }
+
   drawShop() {
     const sign = CFG.SHOP_SIGN;
     Gfx.sprite('shop_sign', sign.x, sign.y,
       { dir: 90 + Math.sin(this.time * 160 * Math.PI / 180) * 5, size: 100 + Math.sin(this.time * 100 * Math.PI / 180) * 5 });
-    const tag = CFG.PRICE_TEXT;
     for (const it of this.items) {
       if (!it.type) continue;
       const affordable = this.gold >= it.price;
-      Gfx.sprite('brush_' + it.type.toLowerCase(), it.x, it.y, { size: it.size, ghost: affordable ? 0 : 50 });
-      Gfx.text('$' + it.price, it.home.x + tag.dx, it.home.y + tag.dy, tag.size, CFG.COLORS.outline, { alpha: affordable ? 1 : 0.5 });   // stays put while the brush is dragged
+      if (it.kind === 'die') {                          // same two layers as a real standard die (see drawDice)
+        const opt = { size: it.size, ghost: affordable ? 0 : 50 };
+        Gfx.sprite('dice_bg_standard', it.x, it.y, opt);
+        Gfx.sprite('dice_face_' + CFG.DIE_ITEM.face, it.x, it.y, opt);
+        continue;
+      }
+      const sprite = it.kind === 'bucket' ? CFG.BUCKET_SPRITES[it.type] : 'brush_' + it.type.toLowerCase();
+      Gfx.sprite(sprite, it.x, it.y + this.artDY(it), { size: it.size, ghost: affordable ? 0 : 50 });
     }
     for (const [pos, price] of [[CFG.REROLL_POS, CFG.REROLL_PRICE], [CFG.DICE_REROLL_POS, CFG.DICE_REROLL_PRICE]]) {
       const can = this.gold >= price;
-      const hover = inRect(this.mouse, pos.x, pos.y, CFG.BUTTON_HALF.w, CFG.BUTTON_HALF.h);
-      Gfx.sprite('button_reroll', pos.x, pos.y, { ghost: can ? 0 : 50, brightness: can && hover ? 10 : 0 });
+      this.drawButton(Text.t('reroll', { price: '$' + price }), pos, { ghost: can ? 0 : 50, hover: can ? 10 : 0 });
     }
   }
 }
