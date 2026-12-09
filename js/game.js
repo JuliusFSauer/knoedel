@@ -729,8 +729,8 @@ class Game {
     if (this.phase === 'end') {                                                    // temporary game over screen: the frozen scene under a fading dark overlay
       const O = CFG.GAME_OVER, f = clamp(this.endTimer / O.seconds, 0, 1), ghost = (1 - f) * 100;
       Gfx.sprite('game_over_overlay', 0, 0, { ghost });
-      Gfx.text(Text.t('gameOver'), 0, 120, 700, CFG.COLORS.ink, { alpha: f });          // same size, place and colours as KNOEDEL / click to start
-      Gfx.text(Text.t('clickRestart'), 0, -80, 300, CFG.COLORS.card, { alpha: f });
+      Gfx.text(Text.t('gameOver'), 0, O.titleY, O.titleSize, O.color, { alpha: f });
+      Gfx.text(Text.t('clickRestart'), 0, O.hintY, O.hintSize, O.color, { alpha: f });
     }
     this.drawDebugNote();
   }

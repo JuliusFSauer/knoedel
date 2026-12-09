@@ -117,7 +117,7 @@ const CFG = {
     title: { top: 11, line: 51.3, gap: 5, scale: 0.85, boxLeft: 24, dx: 3, color: '#5b2c20', maxWidth: 380 } },
   // Losing: the screen stays as it is, a dark overlay fades in and the music slows to `musicRate` (pitch drops with it), both over `seconds`;
   // a click after that starts a new run (music back to normal at once).
-  GAME_OVER: { seconds: 0.6, musicRate: 0.65 },   // the texts are styled like the start screen's (see drawStartScreen)
+  GAME_OVER: { seconds: 0.6, musicRate: 0.65, titleY: 60, titleSize: 220, hintY: -90, hintSize: 110, color: '#efd2b5' },
   HEART_HOVER_SIZE: 120,        // the HUD heart's size (%) while hovered / dragged
   DIE_SLOT_LERP: 0.0867,        // fraction of the remaining distance covered per frame when snapping to a slot (original 1/15, now 30% faster)
   DIE_HALF_EXTENT: 82,          // half-width of the die art at 100% scale (stage px)
