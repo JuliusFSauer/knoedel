@@ -8,13 +8,34 @@ const CFG = {
   STEP: 1 / 60,                 // fixed logic step (the original ran at 60 fps)
 
   // --- run rules ---
-  ROUNDS: 10,
   MOVES_PER_ROUND: 13,          // one per scorecard row
   ROLLS_PER_MOVE: 3,
   START_GOLD: 20,
-  GOLD_PER_ROUND: 20,
+  GOLD_PER_SHOP: 5,             // paid every time a shop opens (halfway and end of round)
+  // Extra money at the end-of-round shop for the highest line reached (one entry per line, 0 = none). They do NOT add up:
+  // only the highest reached line pays, so the end-of-round shop pays 5 (just the first line / heart), 10 (second line) or 15 (third line) in total.
+  LINE_BONUSES: [0, 5, 10],
+  MID_SHOP_AFTER_MOVES: 6,      // a first shop opens after this many moves of a round (the second one comes when the round is complete)
   DICE_COUNT: 5,
-  TARGET_SCORE: 4500,           // "Score to Count Down"
+  // The three white lines on the score bar (score values, left to right; ROUND_LINES sets them per round). The first one is the
+  // target: a round's Grand Total must reach it by the end of the round, otherwise the heart takes damage (a second miss ends the run).
+  LINE_VALUES: [180, 270, 360],   // fallback; the real values come from ROUND_LINES
+  // Score lines per round: [target (heart), +$5, +$10]. From the round after the last row on, every value doubles each round.
+  ROUND_LINES: [
+    [180, 220, 260],      // round 1
+    [195, 240, 285],
+    [220, 275, 330],
+    [260, 330, 400],
+    [320, 410, 500],
+    [410, 530, 650],
+    [540, 710, 880],
+    [725, 1000, 1275],
+    [980, 1400, 1820],
+    [1400, 2000, 2600],
+    [2000, 3000, 4000],   // round 11
+  ],
+
+  BAR_OVERSHOOT: 1.1,           // the bar always ends at this x the value of the last line (360 -> 396)
   UPPER_BONUS_AT: 63,
   UPPER_BONUS: 35,
 
@@ -70,6 +91,34 @@ const CFG = {
   ZONE_HIT: { w: 135, h: 190 }, // drop-zone hit area; must be shorter than the distance between the two rows
   DIE_SIZE: 80,                 // % scale
   DIE_HOVER_SIZE: 95,
+  // Hover info box (two same-size 1x layers: 'hover_info' panel + 'hover_info_bar' coloured bar), fixed to what is hovered:
+  //  - a die: centred on it, above it (hand row) or below it (scoring row), `gap` stage px away from the die's current edge (was 21, now 40% less)
+  //  - the heart: its top right corner sits at `heart` (the top right of the Balance field, nudged a little further out so the box covers it)
+  //  The box pops in and out by scaling from 0 to full size with the same easing as a die growing on hover (DIE_HOVER_SIZE, 0.2 per step),
+  //  growing from the heart's top right corner / a hand-row die's bottom centre / a scoring-row die's top centre. Nothing shows for a moving die until it is within `nearHome` px of its slot. Hiding is twice as fast as showing (`hideLerp` 0.36 = two 0.2 steps per step).
+  //  The growth origin sits `dieInset` px inside the die (past the box's edge) so the box seems to come out of it; for the heart it is the heart's
+  //  pointed tip (`heartTip`, offset from the heart's centre at 100%). The box fades with its size: fully transparent at 15% size or less, fully opaque from 48% size, linear in between.
+  HOVER_INFO: { delay: 0.2, gap: 12.6, nearHome: 15, hideLerp: 0.36, dieInset: 40, heartTip: { dx: -0.5, dy: -50.5 }, heart: { x: 955, y: 393 },
+    // colour of the red tag per tag text (key = the Text key of the tag); a missing entry keeps the sprite's own red
+    tagColors: { tagS: '#7d4c32', tagA: '#7070a3', tagG: '#d58d27', tagE: '#743583' },
+    // heading above the line: HUD caption font (Bevan) and colour. Measured on the 'hover_info' sprite in its own px (from its top left): the inside of the panel starts at `top`, the line's top edge is at `line`.
+    // The text is scaled until the empty space between its ink and the panel's inside edge above equals `gap`, the empty space between its ink and the line below (≈ the 5 px gap of "Balance" over its brown field), and it is
+    // centred between the two. Its left ink edge sits on `boxLeft`, the left ink edge of the red bar (x in 'hover_info_bar'). `scale` then shrinks that size (0.85 = 15% smaller; the text stays centred, so both gaps grow equally) and `dx` moves it right (stage px) from the red bar's edge. If it is wider than maxWidth it shrinks to fit (gaps then grow).
+    // the red tag's text: HUD caption font and size, the cream of the "Highest Roll" value; centred on the tag by its ink (equal space above/below and left/right).
+    // `tag` = the tag's ink box in the 'hover_info_bar' sprite's own px (left, right, top, bottom), `pad` = space kept free left and right when the text has to shrink.
+    tag: { left: 24, right: 195, top: 66, bottom: 105, pad: 12, size: 104, color: '#efd2b5', dy: 0 },
+    // the body text below the tag: tag font and size, the usual dark brown, left-aligned on the heading's left ink edge, at most `lines` lines (words that do not fit are cut off).
+    // Measured in 'hover_info' px: `lineBottom` = bottom edge of the panel's line, `right` / `rightDie` = right limit of the text (heart panel / die panel: its line's right end) (as far inside the panel's right edge as the heading is from its left edge).
+    // The first line's capitals start as far under the tag as the tag is under the line (`lineBottom` to the tag's top); `pitch` = line distance in cap heights.
+    // the unfolded die: `w` x `h` = the size of one side's picture, `line` = its outline thickness (neighbours overlap by this much)
+    // `top` = where the lowest side's picture starts in the sprite, `inTop` / `inBottom` = inside edges of the panel's outline: the whole picture is moved up until the space above it equals the space below it
+    faces: { w: 47, h: 45, line: 5, top: 149, inTop: 11, inBottom: 201 },
+    body: { lines: 3, size: 104, xScale: 0.82, color: '#5b2c20', lineBottom: 58, right: 389, rightDie: 252, pitch: 1.45 },   // xScale: letters squeezed to this share of their width (height unchanged), so more words fit
+    title: { top: 11, line: 51.3, gap: 5, scale: 0.85, boxLeft: 24, dx: 3, color: '#5b2c20', maxWidth: 380 } },
+  // Losing: the screen stays as it is, a dark overlay fades in and the music slows to `musicRate` (pitch drops with it), both over `seconds`;
+  // a click after that starts a new run (music back to normal at once).
+  GAME_OVER: { seconds: 0.6, musicRate: 0.65 },   // the texts are styled like the start screen's (see drawStartScreen)
+  HEART_HOVER_SIZE: 120,        // the HUD heart's size (%) while hovered / dragged
   DIE_SLOT_LERP: 0.0867,        // fraction of the remaining distance covered per frame when snapping to a slot (original 1/15, now 30% faster)
   DIE_HALF_EXTENT: 82,          // half-width of the die art at 100% scale (stage px)
   DRAG_PRIME_DISTANCE: 70,      // a die counts as "dragged" once it is this far from home
@@ -79,8 +128,6 @@ const CFG = {
   EVAL_SPEED: 1.3,              // scoring sequence speed (1 = original)
   EVAL_STEP_SECONDS: 0.6,       // delay between scoring steps
   SCORE_DONE_SECONDS: 1,        // pause after a move is scored
-  FINAL_COUNT_DELAY: 1,         // pause before the grand total starts counting down
-  COUNT_MAX_SECONDS: 8,         // counting speeds up past 1 point/frame so it never exceeds this
 
   // --- scoring juice ---
   POPUP_LIFE: 0.75,             // seconds a +N / xN popup lives
@@ -94,7 +141,7 @@ const CFG = {
   // --- misc feel ---
   CLICK_MAX_MOVE: 14,           // px: a press that moves less than this is a click (quick-move), not a drag
   FAIL_TEXT_TIME: 1.0,          // seconds the "Not a Full House!" text stays up
-  FAIL_TEXT_POS: { x: 300, y: 109 },       // just above the scoring row
+  FAIL_TEXT_POS: { x: 300, y: 76.7 },      // halfway between the top of the scoring-row dice (y -4.6) and the bottom of the big HUD field (y 158)
   FAIL_SOUND_VOLUME: 0.6,
   FAIL_SOUND_PITCH: -150,       // Scratch pitch units (120 = one octave down at -120)
   FAIL_SOUND_MAX_SECONDS: 1.4,  // a pitched-down sound gets long, so it's faded out after this long
@@ -125,6 +172,7 @@ const CFG = {
 
   // --- debug ---
   DEBUG: true,                  // Ctrl+Ä: the next scored move ends the round (turn off before publishing)
+  DEBUG_SPEEDS: [0.5, 1, 3],    // Ctrl+Down / Ctrl+Up step through these game speeds (low / regular / high)
 
   // --- UI positions ---
   ROLL_BUTTON: { x: 300, y: -420 },
@@ -137,11 +185,38 @@ const CFG = {
   },
   ROLL_PIPS: { dy: 4 },                                    // the dashes under "Roll" = rolls left (roll_pips_N.png); dy: how far "Roll" itself is raised to make room
   SCORE_TEXT: { x: 300, y: 300 },
-  GRAND_TOTAL_TEXT: { x: 300, y: 260 },
-  COUNTDOWN_TEXT: { x: 300, y: 460 },
-  ROUND_TEXT: { x: 0, y: 380 },
-  GOLD_TEXT: { x: 500, y: 380 },
-  SHOP_SIGN: { x: 300, y: 165 },
+  // Top-right HUD, rebuilt from the layout sketch. All images are 1x; positions are image CENTRES on the stage (stage px, y up).
+  // The bar and the panel are centred over the dice (x = 300); the two number columns sit symmetrically beside the panel,
+  // left and right numbers share their rows, and the big heart is centred above the right number column.
+  HUD: {
+    bar:    { x: 300, y: 450 },           // 892x118 layers sharing one origin: brown back, blue fill, brown outline (+ markers)
+    barSeconds: 1.8,                      // the blue bar eases out to a new score over this long
+    fillEdges: { from: 9, to: 884 },      // where the blue bar starts/ends inside its image, in image px
+    lineHeart: true,                      // the small red heart under the first line (the survival line, which has no bonus text)
+    marker: { dx: 0, dy: 0 },             // white tick + small heart, relative to the bar's centre: exactly the middle = the target score
+    panel:  { x: 299.5, y: 274 },         // the large empty field (897x236)
+    numbers: { left: -256, right: 856, top: 332, bottom: 218 },   // the four small number fields (centres of the columns / rows)
+    heart:  { x: 856, y: 458.5 },
+    tickOpenOffset: { dx: -21, dy: -1 },   // 'hud_bar_tick_open' (a line not reached yet): its line is 21 px right and 1 px higher in its image than the white one's, this puts them on the same spot
+  },
+  // The target score above the white tick: its ink ends 7 px above the tick's top, the same gap as between the tick and the small heart
+  TARGET_TEXT: { x: 300, y: 518, size: 114.4, color: '#fbf1e1',
+    below: { y: 415.5, size: 154.44, color: '#5b2c20' } },   // the bonus under a line ("+$5"): mirrored below the line (digits sit as far under it as the numbers above sit over it), colour of the balance amount
+  // Grand Total copy above the left number fields (same font as the buttons, always the scorecard's current Grand Total)
+  TOTAL_TEXT: { x: -256, y: 473.5, size: 208, maxWidth: 240, color: '#fbf1e1' },   // x = centre of the two small fields below; y puts the digits' ink centre on the bar's visible centre (outline spans rows 3-74 of 118 = stage y 470.5; digits need +3 as the font's cap box sits low)
+  // The four number fields hold a caption (in the beige strip) and a value (in the dark rectangle), both left-aligned.
+  // Offsets are relative to the centre of the field (HUD.numbers). The value starts one "gap" (about 10 px, the same as above and below
+  // the digits) inside the dark rectangle; the caption starts halfway between the rectangle's left edge and the value.
+  HUD_FIELDS: {
+    value:   { dx: -67,   dy: -10, size: 208, maxWidth: 134 },
+    caption: { dx: -72.5, dy: 29,  size: 104, maxWidth: 140, color: '#5b2c20' },
+    fields: [
+      { at: ['right', 'top'],    label: 'hudBalance',     value: 'balance',  color: '#f5c188' },
+      { at: ['right', 'bottom'], label: 'hudRound',       value: 'round',    color: '#7070a3' },
+      { at: ['left',  'top'],    label: 'hudNextShop',    value: 'nextShop', color: '#cb6556' },
+      { at: ['left',  'bottom'], label: 'hudHighestRoll', value: 'bestRoll', color: '#efd2b5' },
+    ],
+  },
   CARD_VALUE_X: -530,
   CARD_VALUE_DY: 7,             // numbers on the card are raised this many stage px so they sit in the middle of their row
   SELECT_BAR_X: -523,

@@ -5,6 +5,8 @@ const Gfx = (() => {
   let ctx;
   const tint = document.createElement('canvas');
   const tintCtx = tint.getContext('2d');
+  const masked = document.createElement('canvas');     // scratch canvas for maskBy
+  const maskedCtx = masked.getContext('2d');
 
   const sx = x => CFG.STAGE_W / 2 + x;
   const sy = y => CFG.STAGE_H / 2 - y;
@@ -12,8 +14,10 @@ const Gfx = (() => {
   function init(canvas) { ctx = canvas.getContext('2d'); return ctx; }
 
   /** Draws a costume like a Scratch sprite.
-   *  size: % scale, dir: Scratch direction (90 = upright), ghost: 0-100, brightness: 0-100 */
-  function sprite(name, x, y, { size = 100, dir = 90, ghost = 0, brightness = 0 } = {}) {
+   *  size: % scale, dir: Scratch direction (90 = upright), ghost: 0-100, brightness: 0-100,
+   *  cropRight: 0-1, the fraction of the image (from the left) that is drawn,
+   *  tint: a CSS colour that replaces the picture's colour, maskBy: name of another costume whose opaque pixels are the only place this one shows, clip: [x0, x1] image px, only that horizontal band is visible (fixed in place), shiftX: image px the picture is slid sideways inside that clip */
+  function sprite(name, x, y, { size = 100, dir = 90, ghost = 0, brightness = 0, cropRight = 1, clip = null, shiftX = 0, maskBy = null, tint: tintColor = null } = {}) {
     const m = Assets.meta(name);
     let src = m.img;
     if (brightness > 0) {                       // additive-ish lighten without reading pixels (works from file://)
@@ -26,34 +30,60 @@ const Gfx = (() => {
       tintCtx.fillRect(0, 0, m.w, m.h);
       src = tint;
     }
+    if (tintColor) {                            // recolour: every visible pixel takes this colour (alpha kept)
+      masked.width = m.w; masked.height = m.h;
+      maskedCtx.globalCompositeOperation = 'source-over';
+      maskedCtx.clearRect(0, 0, m.w, m.h);
+      maskedCtx.drawImage(src, 0, 0, m.w, m.h);
+      maskedCtx.globalCompositeOperation = 'source-atop';
+      maskedCtx.fillStyle = tintColor;
+      maskedCtx.fillRect(0, 0, m.w, m.h);
+      src = masked;
+    }
+    if (maskBy) {                               // only the part of the picture that lies over the opaque pixels of another costume (same size and position)
+      const mm = Assets.meta(maskBy);
+      masked.width = m.w; masked.height = m.h;
+      maskedCtx.globalCompositeOperation = 'source-over';
+      maskedCtx.clearRect(0, 0, m.w, m.h);
+      maskedCtx.save();
+      if (clip) { maskedCtx.beginPath(); maskedCtx.rect(clip[0], 0, clip[1] - clip[0], m.h); maskedCtx.clip(); }
+      maskedCtx.drawImage(src, shiftX, 0, m.w, m.h);
+      maskedCtx.restore();
+      maskedCtx.globalCompositeOperation = 'destination-in';
+      maskedCtx.drawImage(mm.img, 0, 0, m.w, m.h);
+      src = masked; clip = null; shiftX = 0;
+    }
     const k = size / 100 / m.res;
     ctx.save();
     ctx.globalAlpha = 1 - ghost / 100;
     ctx.translate(sx(x), sy(y));
     ctx.rotate((dir - 90) * Math.PI / 180);
     ctx.scale(k, k);
-    ctx.drawImage(src, -m.cx, -m.cy, m.w, m.h);
+    if (cropRight < 1) { ctx.beginPath(); ctx.rect(-m.cx, -m.cy, m.w * Math.max(0, cropRight), m.h); ctx.clip(); }   // keep the left part only
+    if (clip) { ctx.beginPath(); ctx.rect(-m.cx + clip[0], -m.cy, clip[1] - clip[0], m.h); ctx.clip(); }
+    ctx.drawImage(src, -m.cx + shiftX, -m.cy, m.w, m.h);
     ctx.restore();
   }
 
   /** Text centred on (x, y): horizontally, and vertically on the height of capital letters so every font lines up.
    *  maxWidth (stage px, optional) shrinks the text to fit; scale (optional) is applied on top of that. */
-  function text(str, x, y, sizePct, color, { rot = 0, alpha = 1, outline = null, maxWidth = 0, font = 'main', scale = 1 } = {}) {
+  function text(str, x, y, sizePct, color, { rot = 0, alpha = 1, outline = null, maxWidth = 0, font = 'main', scale = 1, align = 'center', xScale = 1 } = {}) {
     ctx.save();
     let px = CFG.FONT_BASE_PX * sizePct / 100;
     ctx.font = Fonts.css(px, font);
     str = String(str);
     if (maxWidth) {
-      const w = ctx.measureText(str).width;
+      const w = ctx.measureText(str).width * xScale;
       if (w > maxWidth) { px *= maxWidth / w; ctx.font = Fonts.css(px, font); }
     }
     if (scale !== 1) { px *= scale; ctx.font = Fonts.css(px, font); }      // applied after the fit, so a too-big size spills out instead of being squeezed back
     const capAscent = ctx.measureText('H').actualBoundingBoxAscent || px * 0.7;
-    ctx.textAlign = 'center';
+    ctx.textAlign = align;                                // 'center' (x = middle) or 'left' (x = where the text starts)
     ctx.textBaseline = 'alphabetic';
     ctx.globalAlpha = alpha;
     ctx.translate(sx(x), sy(y));
     ctx.rotate(rot);
+    if (xScale !== 1) ctx.scale(xScale, 1);               // squeezes (<1) or stretches the letters sideways only; x stays where align puts it
     if (outline) {
       ctx.lineJoin = 'round'; ctx.lineWidth = outline.width; ctx.strokeStyle = outline.color;
       ctx.strokeText(str, 0, capAscent / 2);
@@ -61,6 +91,26 @@ const Gfx = (() => {
     ctx.fillStyle = color;
     ctx.fillText(str, 0, capAscent / 2);
     ctx.restore();
+  }
+
+  /** Where the ink of a text lands, for text() with the same arguments (size %, maxWidth, scale, font, align, xScale): offsets in stage px from the
+   *  (x, y) that is passed to text(), y pointing up like everywhere else. left/right are measured from x, top/bottom from y. */
+  function textInk(str, sizePct, { maxWidth = 0, font = 'main', scale = 1, align = 'center', xScale = 1 } = {}) {
+    ctx.save();
+    let px = CFG.FONT_BASE_PX * sizePct / 100;
+    ctx.font = Fonts.css(px, font);
+    str = String(str);
+    if (maxWidth) {
+      const w = ctx.measureText(str).width * xScale;
+      if (w > maxWidth) { px *= maxWidth / w; ctx.font = Fonts.css(px, font); }
+    }
+    if (scale !== 1) { px *= scale; ctx.font = Fonts.css(px, font); }
+    const capAscent = ctx.measureText('H').actualBoundingBoxAscent || px * 0.7;
+    ctx.textAlign = align; ctx.textBaseline = 'alphabetic';
+    const m = ctx.measureText(str);
+    ctx.restore();
+    const base = -capAscent / 2;                                       // baseline, relative to y (text() puts it capAscent/2 below y)
+    return { left: -m.actualBoundingBoxLeft * xScale, right: m.actualBoundingBoxRight * xScale, top: base + m.actualBoundingBoxAscent, bottom: base - m.actualBoundingBoxDescent };
   }
 
   /** Mixes a #rrggbb colour toward white (amount 0-1), used for the hover glow on text. */
@@ -147,5 +197,5 @@ const Gfx = (() => {
 
   function overlay(alpha) { rect(0, 0, CFG.STAGE_W, CFG.STAGE_H, '#1c100c', alpha); }
 
-  return { init, sprite, text, richText, lighten, label, canvas, rect, overlay };
+  return { init, sprite, text, textInk, richText, lighten, label, canvas, rect, overlay };
 })();

@@ -70,10 +70,13 @@ class Game {
     Gfx.init(canvas);
     this.mouse = { x: 0, y: 0, down: false };
     this.started = false;
+    this.speedLevel = Math.max(0, CFG.DEBUG_SPEEDS.indexOf(1));       // index into CFG.DEBUG_SPEEDS, starts at regular speed
     this.time = 0;
     this.popups = [];
     this.shopMix = 0;                                   // 0 = main theme, 1 = shop theme
     this.items = CFG.SHOP_ITEMS.map(p => new ShopItem(p));
+    this.hoverInfo = { target: null, scale: 0, want: null, wait: 0 };        // the info box being shown (heart | die | null) and its pop-in scale 0..1
+    this.heart = { x: CFG.HUD.heart.x, y: CFG.HUD.heart.y, size: 100, rot: 0, oldX: CFG.HUD.heart.x, dragging: false, grab: { x: 0, y: 0 } };   // the HUD heart: a toy, it can be dragged around and springs back home
     this.bindInput();
     this.newRun();
   }
@@ -82,8 +85,11 @@ class Game {
 
   newRun() {
     this.round = 0;
+    this.lines = [...CFG.LINE_VALUES];                  // score values of the white lines (replaced by CFG.ROUND_LINES when a round starts)
+    this.bar = { value: 0, from: 0, to: 0, t: 1 };      // the blue bar's displayed score and its current ease-out move
+    this.bestRoll = 0;                                  // most points one move has scored this run (HUD: Highest Roll)
     this.gold = CFG.START_GOLD;
-    this.countDown = CFG.TARGET_SCORE;
+    this.hearts = 2;                                    // 2 = full heart, 1 = broken heart (a missed target costs one), 0 = run over
     this.diceCount = CFG.DICE_COUNT;
     this.dice = Array.from({ length: this.diceCount }, (_, i) => new Die(i));
     this.popups = [];
@@ -94,15 +100,24 @@ class Game {
     this.startRound();
   }
 
+  /** The three white lines of a round (see CFG.ROUND_LINES); past the table every round doubles the previous one. */
+  linesFor(round) {
+    const T = CFG.ROUND_LINES;
+    if (round <= T.length) return [...T[round - 1]];
+    const f = 2 ** (round - T.length);
+    return T[T.length - 1].map(v => v * f);
+  }
+
   startRound() {
     this.round++;
+    this.lines = this.linesFor(this.round);
     this.movesLeft = CFG.MOVES_PER_ROUND;
     this.card = Array(17).fill(null);                   // 1-based; 14/15/16 are derived rows
     this.startMove();
   }
 
   startMove() {
-    this.phase = 'roll';                                // roll | select | score | scoreDone | finalScore | shop | end
+    this.phase = 'roll';                                // roll | select | score | scoreDone | shop | end
     this.rolls = CFG.ROLLS_PER_MOVE;
     this.resetDice();
   }
@@ -135,7 +150,9 @@ class Game {
     this.phase = 'score';
   }
 
-  setupShop() {
+  /** kind: 'mid' = halfway through a round (Next Round carries on with the same score card), 'end' = the round is complete. */
+  setupShop(kind = 'end') {
+    this.shopKind = kind;
     this.phase = 'shop';
     this.rolls = 0;
     this.resetDice();
@@ -196,7 +213,7 @@ class Game {
     Assets.play('buy');
   }
 
-  endGame() { this.phase = 'end'; this.endTimer = 0; }
+  endGame() { this.phase = 'end'; this.endTimer = 0; }   // the scene stays exactly as it is; drawing adds the overlay, updateMusic slows the music
 
   // ---- queries -----------------------------------------------------------------------
 
@@ -208,7 +225,7 @@ class Game {
   get rollButtonVisible()  { return ['roll', 'select', 'shop'].includes(this.phase); }
   get scoreButtonVisible() { return this.phase === 'roll' || this.phase === 'select'; }
 
-  dieVisible(d) { return d.face > 0 && this.phase !== 'finalScore' && this.phase !== 'end'; }
+  dieVisible(d) { return d.face > 0; }
   dieHit(d, m) { return this.rolls !== CFG.ROLLS_PER_MOVE && inRect(m, d.x, d.y, CFG.DIE_HALF_EXTENT * d.size / 100, CFG.DIE_HALF_EXTENT * d.size / 100); }
 
   /** Buckets are drawn (and clicked) a bit higher than a brush at the same resting spot, see CFG.BUCKET_ART_DY. */
@@ -221,7 +238,7 @@ class Game {
   zoneAt(m) {
     let hit = -1;
     for (let s = 0; s < CFG.SLOT_COUNT; s++) {
-      if (s < CFG.HAND_SLOTS ? s >= this.diceCount : (this.phase === 'finalScore' || this.phase === 'shop')) continue;
+      if (s < CFG.HAND_SLOTS ? s >= this.diceCount : this.phase === 'shop') continue;
       const p = this.slotXY(s);
       if (inRect(m, p.x, p.y, CFG.ZONE_HIT.w / 2, (this.phase === 'shop' ? CFG.SHOP_DICE.zoneH : CFG.ZONE_HIT.h) / 2)) hit = s;
     }
@@ -243,11 +260,17 @@ class Game {
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
     window.addEventListener('keydown', e => {
+      if (CFG.DEBUG && e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {   // Ctrl+Up / Ctrl+Down: game speed
+        e.preventDefault(); this.debugChangeSpeed(e.key === 'ArrowUp' ? 1 : -1); return;
+      }
       if (CFG.DEBUG && e.ctrlKey && (e.code === 'Quote' || e.key === 'ä' || e.key === 'Ä')) {   // Ctrl+Ä (the key right of ö)
         e.preventDefault(); this.debugLastMove(); return;
       }
+      if (CFG.DEBUG && e.ctrlKey && (e.code === 'BracketLeft' || e.key === 'ü' || e.key === 'Ü')) {   // Ctrl+Ü (the key right of p): like Ctrl+Ä, and Chance = the third line
+        e.preventDefault(); this.debugLastMove(true); return;
+      }
       if (CFG.DEBUG && e.ctrlKey && (e.code === 'Semicolon' || e.key === 'ö' || e.key === 'Ö')) {   // Ctrl+Ö (the key left of Ä)
-        e.preventDefault(); this.debugAddDie(); return;
+        e.preventDefault(); this.debugRandomFaces(); return;
       }
     });
   }
@@ -255,8 +278,9 @@ class Game {
   onDown() {
     const m = this.mouse;
     if (!this.started) { this.started = true; Assets.startMusic(); return; }
-    if (this.phase === 'end') { if (this.endTimer > 1.5) this.newRun(); return; }
+    if (this.phase === 'end') { if (this.endTimer > CFG.GAME_OVER.seconds) this.newRun(); return; }
 
+    if (this.heartHit(m)) { const h = this.heart; h.dragging = true; h.grab = { x: m.x - h.x, y: m.y - h.y }; return; }
     // dice (topmost = highest index)
     if (this.diceDraggable) {
       for (let i = this.dice.length - 1; i >= 0; i--) {
@@ -287,7 +311,7 @@ class Game {
     // roll / next round button
     const rb = this.phase === 'shop' ? CFG.NEXT_ROUND_POS : CFG.ROLL_BUTTON;
     if (this.rollButtonVisible && inRect(m, rb.x, rb.y, CFG.BUTTON_HALF.w, CFG.BUTTON_HALF.h)) {
-      if (this.phase === 'shop') this.startRound();
+      if (this.phase === 'shop') { if (this.shopKind === 'mid') this.startMove(); else this.startRound(); }
       else if (this.canRoll) { this.rolls--; Assets.play('dice', pitchJitter()); this.rollDice(); }
       return;
     }
@@ -307,6 +331,7 @@ class Game {
 
   onUp() {
     const m = this.mouse;
+    this.heart.dragging = false;                        // it just drifts back home
     for (const d of this.dice) {
       if (!d.dragging) continue;
       d.dragging = false;
@@ -347,34 +372,31 @@ class Game {
     }
   }
 
-  /** DEBUG (Ctrl+Ä): the next move that gets scored is the last one of the round, so the shop is one move away. */
-  debugLastMove() {
-    if (!['roll', 'select', 'score', 'scoreDone'].includes(this.phase)) return;
-    this.movesLeft = 1;
-    this.debugNote = { text: 'DEBUG: the next scored move ends the round', t: 0 };
+  /** Game speed multiplier: 1 normally, CFG.DEBUG_SPEEDS[speedLevel] while debugging. Applied to the time fed to the fixed step in the main loop. */
+  get speed() { return CFG.DEBUG ? CFG.DEBUG_SPEEDS[this.speedLevel] : 1; }
+
+  /** DEBUG (Ctrl+Up / Ctrl+Down): one speed level up or down (low 50% / regular 100% / high 300%). */
+  debugChangeSpeed(dir) {
+    this.speedLevel = clamp(this.speedLevel + dir, 0, CFG.DEBUG_SPEEDS.length - 1);
+    this.debugNote = { text: `DEBUG: game speed ${Math.round(this.speed * 100)}%`, t: 0 };
   }
 
-  /** DEBUG (Ctrl+Ö): gives the player one more die for the rest of the run (a new run starts with CFG.DICE_COUNT again).
-   *  The most the hand row can hold is CFG.HAND_SLOTS (9). The scoring row always has 5 slots, so extra dice
-   *  are extra choices, not extra scored dice. */
-  debugAddDie() {
-    if (this.diceCount >= CFG.HAND_SLOTS) {
-      this.debugNote = { text: `DEBUG: already at the maximum of ${CFG.HAND_SLOTS} dice`, t: 0 };
-      return;
-    }
-    const die = new Die(this.diceCount);
-    this.dice.push(die);
-    this.diceCount++;
-    die.slot = this.slots.findIndex((d, s) => s < this.diceCount && !d);    // first free hand slot (there is always one)
-    this.slots[die.slot] = die;
-    const p = this.slotXY(die.slot);
-    if (this.dice.some(d => d !== die && d.face > 0)) {   // the other dice are showing: roll the new one in like the rest
-      die.face = rand(1, 6); die.x = p.x - 260; die.y = p.y + 50; die.size = 30;
-    } else {                                              // not rolled yet this move: it waits like the others
-      die.x = die.oldX = p.x; die.y = p.y;
-    }
-    if (this.phase === 'shop') this.refreshDieItems();
-    this.debugNote = { text: `DEBUG: added a die (${this.diceCount}/${CFG.HAND_SLOTS})`, t: 0 };
+  /** DEBUG (Ctrl+Ä): the next move that gets scored is the last one of the round, so the shop is one move away. */
+  debugLastMove(chance = false) {
+    if (!['roll', 'select', 'score', 'scoreDone'].includes(this.phase)) return;
+    this.movesLeft = 1;
+    if (chance) {                                        // Ctrl+Ü: Chance (row 13) is filled with the value of the third line
+      this.card[13] = this.lines[2];
+      Scoring.updateTotals(this.card, CFG);
+      this.debugNote = { text: `DEBUG: Chance = ${this.lines[2]}, the next scored move ends the round`, t: 0 };
+    } else this.debugNote = { text: 'DEBUG: the next scored move ends the round', t: 0 };
+  }
+
+  /** DEBUG (Ctrl+Ö): every side of every die gets a random number and a random effect (plain / Add / Mult / Gold / Echo). */
+  debugRandomFaces() {
+    const types = ['S', 'A', 'M', 'G', 'E'];
+    for (const d of this.dice) d.faces = d.faces.map(() => types[rand(0, types.length - 1)] + rand(1, 6));
+    this.debugNote = { text: 'DEBUG: all faces of all dice randomised', t: 0 };
   }
 
   /** Clicking a die sends it to the first free slot (from the left) of the other row. */
@@ -399,14 +421,16 @@ class Game {
     switch (this.phase) {
       case 'score': this.updateScoring(dt); break;
       case 'scoreDone': this.updateScoreDone(dt); break;
-      case 'finalScore': this.updateFinalScore(dt); break;
       case 'end': this.endTimer += dt; break;
     }
 
+    this.updateBar(dt);
     this.dice.forEach(d => this.updateDie(d));
+    this.updateHeart();
+    this.updateHoverInfo(dt);
     this.items.forEach(it => this.updateItem(it, dt));
     this.updateGrayOut();
-    if (this.debugNote && (this.debugNote.t += dt) > 3) this.debugNote = null;
+    if (this.debugNote && (this.debugNote.t += dt / this.speed) > 3) this.debugNote = null;
     this.updatePopups(dt);
     Chalk.update(dt);
     if (this.notice && (this.notice.t += dt) > CFG.FAIL_TEXT_TIME) this.notice = null;
@@ -450,28 +474,36 @@ class Game {
     this.evalTimer += dt * CFG.EVAL_SPEED;
     if (this.evalTimer <= this.doneDelay) return;
     this.card[this.selected] = this.plan.value;
+    this.bestRoll = Math.max(this.bestRoll, this.plan.value);
     Scoring.updateTotals(this.card, CFG);
-    if (--this.movesLeft > 0) { this.startMove(); return; }
+    const left = --this.movesLeft;
+    if (left > 0) {
+      if (left === CFG.MOVES_PER_ROUND - CFG.MID_SHOP_AFTER_MOVES) {      // halfway through the round: first shop
+        this.gold += CFG.GOLD_PER_SHOP;
+        this.setupShop('mid');
+      } else this.startMove();
+      return;
+    }
 
-    this.phase = 'finalScore';
-    this.evalTimer = 0;
-    this.grandTotal = this.card[16];
-    this.countStep = Math.max(1, Math.ceil(this.grandTotal / (CFG.COUNT_MAX_SECONDS * 60)));
-  }
-
-  updateFinalScore(dt) {
-    this.evalTimer += dt * CFG.EVAL_SPEED;
-    if (this.evalTimer <= CFG.FINAL_COUNT_DELAY) return;
-    if (this.grandTotal > 0) {                          // drain the grand total into the countdown
-      const n = Math.min(this.countStep, this.grandTotal);
-      this.grandTotal -= n; this.countDown -= n;
-      Assets.play('zz');
-    } else if (this.round < CFG.ROUNDS) {
-      this.gold += CFG.GOLD_PER_ROUND;
-      this.setupShop();
+    // the round is complete: reaching the target score earns the bonus; missing it breaks the heart, and a second miss ends the run
+    if (this.card[16] >= this.lines[0]) {
+      this.gold += CFG.GOLD_PER_SHOP + this.lineBonus(this.card[16]);
+      this.setupShop('end');
+    } else if (--this.hearts > 0) {                      // missed the target: take damage (heart breaks), no bonus, the run goes on
+      this.gold += CFG.GOLD_PER_SHOP;
+      Assets.play('fail', CFG.FAIL_SOUND_PITCH, CFG.FAIL_SOUND_VOLUME, 0, CFG.FAIL_SOUND_MAX_SECONDS);
+      this.setupShop('end');
     } else {
       this.endGame();
     }
+  }
+
+  /** Eases the bar's displayed score to the round's Grand Total (ease-out over CFG.HUD.barSeconds; a new score restarts the move from where the bar is). */
+  updateBar(dt) {
+    const b = this.bar, target = this.card[16] ?? 0;
+    if (target !== b.to) { b.from = b.value; b.to = target; b.t = 0; }
+    b.t = Math.min(b.t + dt, CFG.HUD.barSeconds);
+    b.value = lerp(b.from, b.to, easeOutCubic(b.t / CFG.HUD.barSeconds));
   }
 
   updateDie(d) {
@@ -493,6 +525,122 @@ class Game {
     d.pulse += CFG.STEP;
     d.rot = lerp(d.rot, d.x - d.oldX, 0.2);             // tilt with horizontal speed
     d.oldX = d.x;
+  }
+
+  /** A die that is being dragged or is still gliding to its slot (once it is within CFG.HOVER_INFO.nearHome px of its slot it counts as settled). */
+  dieMoving(d) { const home = this.slotXY(d.slot); return d.dragging || Math.hypot(d.x - home.x, d.y - home.y) >= CFG.HOVER_INFO.nearHome; }
+
+  /** Pops the info box in and out: it scales to 1 for the hovered thing and to 0 when that changes (same easing as a hovered die growing),
+   *  then the next thing grows in once the pointer has rested on it for CFG.HOVER_INFO.delay seconds (not added to the old box's shrink time). */
+  updateHoverInfo(dt) {
+    const hi = this.hoverInfo, want = this.phase === 'end' ? null : this.hoverTarget();
+    if (want !== hi.want) { hi.want = want; hi.wait = 0; }   // the delay counts from the moment the pointer settles on a new thing, so it runs
+    else hi.wait += dt;                                       // alongside the old box shrinking away instead of after it
+    if (want && want === hi.target) hi.scale = lerp(hi.scale, 1, 0.2);
+    else {
+      hi.scale = lerp(hi.scale, 0, CFG.HOVER_INFO.hideLerp);
+      if (hi.scale < 0.01) { hi.scale = 0; if (!want || hi.wait >= CFG.HOVER_INFO.delay) hi.target = want; }
+    }
+  }
+
+  /** What the pointer is over that has an info box (nothing while something is being dragged or a die is moving; no dice while scoring): the heart or the topmost die. */
+  hoverTarget() {
+    const m = this.mouse;
+    if (this.heart.dragging || this.dice.some(d => d.dragging) || this.items.some(it => it.dragging)) return null;
+    if (this.heartHit(m)) return 'heart';
+    if (this.phase === 'score' || this.phase === 'scoreDone') return null;   // no die info while scoring
+    for (let i = this.dice.length - 1; i >= 0; i--) { const d = this.dice[i]; if (this.dieVisible(d) && d.face > 0 && this.dieHit(d, m)) return this.dieMoving(d) ? null : d; }
+    return null;
+  }
+
+  drawHoverInfo() {
+    const t = this.hoverInfo.target, k = this.hoverInfo.scale;
+    if (!t || k <= 0) return;
+    const H = CFG.HOVER_INFO, mt = Assets.meta('hover_info');
+    const w = mt.w / mt.res, h = mt.h / mt.res;               // stage px
+    let cx, cy, ax, ay;                                       // full-size centre, and the point the box grows from
+    if (t === 'heart') {                                      // the box's top right corner ends at H.heart and starts from the heart's tip
+      cx = H.heart.x - w / 2; cy = H.heart.y - h / 2;
+      ax = this.heart.x + H.heartTip.dx * this.heart.size / 100; ay = this.heart.y + H.heartTip.dy * this.heart.size / 100;
+    }
+    else {
+      const reach = CFG.DIE_HALF_EXTENT * t.size / 100 + H.gap + h / 2;   // from the die's centre to the box's centre
+      cx = t.x; cy = t.inScoringRow ? t.y - reach : t.y + reach;          // hand row (bottom): above the die, scoring row (top): below it
+      ax = cx; ay = t.inScoringRow ? cy + h / 2 + H.dieInset : cy - h / 2 - H.dieInset;   // grows from the edge facing the die (top / bottom centre), pulled into the die
+    }
+    cx = ax + (cx - ax) * k; cy = ay + (cy - ay) * k;
+    const ghost = (1 - clamp((k - 0.15) / (0.48 - 0.15), 0, 1)) * 100;   // fades with its size: fully transparent up to 15%, fully opaque from 48%
+    Gfx.sprite(t === 'heart' ? 'hover_info' : 'hover_info_die', cx, cy, { size: 100 * k, ghost });   // dice: the panel whose line is shorter (room for the face picture)
+    const tagKey = this.hoverTagKey(t), tagColor = H.tagColors[tagKey];
+    Gfx.sprite('hover_info_bar', cx, cy, tagColor ? { size: 100 * k, ghost, tint: tagColor } : { size: 100 * k, ghost });
+    const T = H.title, str = Text.t(t === 'heart' ? 'hoverHeart' : 'hoverDie');   // heading above the line: HUD caption font and colour, scaled and faded with the box
+    const free = T.line - T.top, fit = { maxWidth: T.maxWidth, align: 'left' };
+    const ink100 = Gfx.textInk(str, 100, fit), size = 100 * T.scale * (free - 2 * T.gap) / (ink100.top - ink100.bottom);   // size at which the ink leaves T.gap above and below
+    const ink = Gfx.textInk(str, size, fit);                                                                      // (after shrinking to maxWidth, if that was needed)
+    const dx = -w / 2 + T.boxLeft + T.dx - ink.left + 1, dy = h / 2 - (T.top + T.line) / 2 - (ink.top + ink.bottom) / 2 - 2;   // from the box's centre at full size: puts the ink's left edge on the red bar's, and centres the ink between the panel's edge and the line
+    Gfx.text(str, cx + dx * k, cy + dy * k, size * k, T.color, { maxWidth: T.maxWidth * k, alpha: 1 - ghost / 100, align: 'left' });
+    const G = H.tag, tag = this.hoverTagText(t), tfit = { maxWidth: G.right - G.left - 2 * G.pad };
+    const tink = Gfx.textInk(tag, G.size, tfit);                                  // ink box at full size (shrunk to the tag if it is too wide)
+    const tdx = (G.left + G.right) / 2 - w / 2 - (tink.left + tink.right) / 2;    // from the box's centre: the ink's centre on the tag's centre
+    const tdy = h / 2 - (G.top + G.bottom) / 2 - (tink.top + tink.bottom) / 2 + G.dy;
+    Gfx.text(tag, cx + tdx * k, cy + tdy * k, G.size * k, G.color, { maxWidth: tfit.maxWidth * k, alpha: 1 - ghost / 100 });
+    if (t !== 'heart') this.drawHoverFaces(t, cx, cy, k, ghost);
+    const B = H.body, left = T.boxLeft + T.dx + 1;                                 // the heading's left ink edge, in sprite px
+    const cap = Gfx.textInk('H', B.size, { align: 'left' }), capH = cap.top - cap.bottom;
+    const capTop = G.bottom + (G.top - B.lineBottom);                              // sprite px from the top: first line's capitals start as far under the tag as the tag is under the line
+    this.hoverBodyLines(Text.t('body' + (t === 'heart' ? (this.hearts < 2 ? 'Broken' : 'Full') : t.code[0])), B.size, (t === 'heart' ? B.right : B.rightDie) - left).forEach((line, i) => {
+      const ink = Gfx.textInk(line, B.size, { align: 'left', xScale: B.xScale });
+      const bx = -w / 2 + left - ink.left, by = h / 2 - (capTop + capH / 2 + i * B.pitch * capH);   // cap box centre of this line, from the box's centre
+      Gfx.text(line, cx + bx * k, cy + by * k, B.size * k, B.color, { alpha: 1 - ghost / 100, align: 'left', xScale: B.xScale });
+    });
+  }
+
+  /** The die unwrapped, drawn into the info box (each side's picture is the sprite for the number painted on it; the sprites already sit at the lowest spot):
+   *      5
+   *    3 6 4        side 1 at the bottom, sides lie on top of each other so the shared outlines coincide (one line thickness everywhere)
+   *      2          layers from the bottom: 1, 2, 6, 3 and 4, 5
+   *      1                                                                           */
+  drawHoverFaces(die, cx, cy, k, ghost) {
+    const F = CFG.HOVER_INFO.faces, px = F.w - F.line, py = F.h - F.line;   // distance between neighbouring sides
+    const place = { 1: [0, 0], 2: [0, 1], 6: [0, 2], 3: [-1, 2], 4: [1, 2], 5: [0, 3] };   // [columns right, rows up]
+    const gapTop = F.top - 3 * py - F.inTop, gapBottom = F.inBottom - (F.top + F.h), lift = (gapTop - gapBottom) / 2;   // centres the picture between the panel's inside edges
+    for (const side of [1, 2, 6, 3, 4, 5]) {                                        // each side: its background, then its dots
+      const n = Number(die.faces[side - 1][1]), [c, r] = place[side], x = cx + c * px * k, y = cy + (r * py + lift) * k;
+      const type = die.faces[side - 1][0];                                          // S (plain) | A | M | G | E: the effect colours the background
+      Gfx.sprite(type === 'S' ? 'hover_face_bg' : 'hover_face_bg_' + type, x, y, { size: 100 * k, ghost });
+      Gfx.sprite('hover_face_pips_' + n, x, y, { size: 100 * k, ghost });
+    }
+  }
+
+  /** Text on the red tag: the heart's state, or the type of the face a die shows. */
+  /** The hover info's body text broken into at most CFG.HOVER_INFO.body.lines lines of at most `width` stage px. */
+  hoverBodyLines(str, size, width) {
+    const lines = [], words = str.split(/\s+/);
+    let cur = '';
+    for (const word of words) {
+      const test = cur ? cur + ' ' + word : word, ink = Gfx.textInk(test, size, { align: 'left', xScale: CFG.HOVER_INFO.body.xScale });
+      if (ink.right - ink.left <= width || !cur) cur = test;
+      else { lines.push(cur); cur = word; if (lines.length === CFG.HOVER_INFO.body.lines) break; }
+    }
+    if (lines.length < CFG.HOVER_INFO.body.lines && cur) lines.push(cur);
+    return lines.slice(0, CFG.HOVER_INFO.body.lines);
+  }
+
+  hoverTagKey(t) { return t === 'heart' ? (this.hearts < 2 ? 'tagBroken' : 'tagFull') : 'tag' + t.code[0]; }
+  hoverTagText(t) { return Text.t(this.hoverTagKey(t)); }
+
+  heartHit(m) { return inRect(m, this.heart.x, this.heart.y, 67, 58.5); }
+
+  updateHeart() {
+    const h = this.heart, home = CFG.HUD.heart;
+    if (h.dragging) { h.x = this.mouse.x - h.grab.x; h.y = this.mouse.y - h.grab.y; }
+    else {
+      h.x = Math.abs(home.x - h.x) < 1 ? home.x : h.x + (home.x - h.x) * CFG.DIE_SLOT_LERP;
+      h.y = Math.abs(home.y - h.y) < 1 ? home.y : h.y + (home.y - h.y) * CFG.DIE_SLOT_LERP;
+    }
+    h.rot = lerp(h.rot, h.x - h.oldX, 0.2);             // tilt with horizontal speed, like the dice
+    h.oldX = h.x;
+    h.size = lerp(h.size, this.heartHit(this.mouse) ? CFG.HEART_HOVER_SIZE : 100, 0.2);
   }
 
   updateItem(it, dt) {
@@ -529,6 +677,8 @@ class Game {
     this.shopMix = clamp(this.shopMix + (this.phase === 'shop' ? dt : -dt), 0, 1);
     Assets.setMusicVolume('theme', CFG.THEME_VOLUME * (1 - this.shopMix));
     Assets.setMusicVolume('shop', CFG.SHOP_THEME_VOLUME * this.shopMix);
+    const O = CFG.GAME_OVER;                                                       // slows down (and drops in pitch) while the game over overlay fades in
+    Assets.setMusicRate(this.phase === 'end' ? 1 + (O.musicRate - 1) * clamp(this.endTimer / O.seconds, 0, 1) : 1);
   }
 
   // ---- drawing -----------------------------------------------------------------------
@@ -545,9 +695,14 @@ class Game {
       Gfx.sprite('dice_shadow', d.x + 15 + fx.dx, d.y - 20 + fx.dy, { size: d.size * fx.scale, dir: 90 + d.rot + fx.rot, ghost: 50 });
     });
     if (this.gridVisible) Gfx.sprite('background_line', 0, CFG.LINE_SHIFT_Y);
+    this.drawHud();                                     // HUD (and the Grand Total copy) under the popups, which burst out above the big field
+    this.drawHudTotal();
     this.popups.forEach(p => this.drawPopup(p));
     this.drawZones();
-    if (this.gridVisible) { Gfx.sprite('score_card', 0, 0); this.drawCardText(); }
+    if (this.gridVisible) {                             // card, its texts and the scored numbers form one block directly above the zones; everything else (chalk, dice) goes over it
+      Gfx.sprite('score_card', 0, 0); this.drawCardText();
+      for (let i = 1; i <= 16; i++) if (this.card[i] !== null) Gfx.text(this.card[i], CFG.CARD_VALUE_X, cardValueY(i) + CFG.CARD_VALUE_DY, 150, CFG.COLORS.card, { font: 'card', scale: CFG.CARD_TEXT.scale });
+    }
     Chalk.draw(true);                                   // chalk that spawned behind the dice
     this.drawDice();
     Chalk.draw(false);
@@ -566,18 +721,17 @@ class Game {
     // texts
     const I = CFG.COLORS.ink;
     if (this.phase === 'score' && this.plan.valid) Gfx.text(Math.round(this.score * 10) / 10, CFG.SCORE_TEXT.x, CFG.SCORE_TEXT.y, 300, I);
-    if (this.phase === 'finalScore') Gfx.text('Grand Total: ' + this.grandTotal, CFG.GRAND_TOTAL_TEXT.x, CFG.GRAND_TOTAL_TEXT.y, 300, I);
-    Gfx.text('Balance: $' + this.gold, CFG.GOLD_TEXT.x, CFG.GOLD_TEXT.y, 300, CFG.COLORS.gold);
-    Gfx.text(`Round ${this.round}/${CFG.ROUNDS}`, CFG.ROUND_TEXT.x, CFG.ROUND_TEXT.y, 200, I);
-    Gfx.text('Score to Count Down: ' + Math.max(0, this.countDown), CFG.COUNTDOWN_TEXT.x, CFG.COUNTDOWN_TEXT.y, 300, I);
-    if (this.gridVisible) {
-      for (let i = 1; i <= 16; i++) if (this.card[i] !== null) Gfx.text(this.card[i], CFG.CARD_VALUE_X, cardValueY(i) + CFG.CARD_VALUE_DY, 150, CFG.COLORS.card, { font: 'card', scale: CFG.CARD_TEXT.scale });
-    }
 
     if (this.notice) this.drawNotice(this.notice);
     if (shop) this.drawShop();
-    if (this.phase === 'end') Gfx.sprite(this.countDown < 1 ? 'congratulations' : 'youlose', 0, 0);
-    if (this.phase === 'end' && this.endTimer > 1.5) Gfx.text('click to play again', 0, -480, 120, '#fff');
+    if (this.started) Gfx.sprite(this.hearts < 2 ? 'hud_heart_broken' : 'hud_heart', this.heart.x, this.heart.y, { size: this.heart.size, dir: 90 + this.heart.rot });   // on top so it can be dragged over everything
+    this.drawHoverInfo();
+    if (this.phase === 'end') {                                                    // temporary game over screen: the frozen scene under a fading dark overlay
+      const O = CFG.GAME_OVER, f = clamp(this.endTimer / O.seconds, 0, 1), ghost = (1 - f) * 100;
+      Gfx.sprite('game_over_overlay', 0, 0, { ghost });
+      Gfx.text(Text.t('gameOver'), 0, 120, 700, CFG.COLORS.ink, { alpha: f });          // same size, place and colours as KNOEDEL / click to start
+      Gfx.text(Text.t('clickRestart'), 0, -80, 300, CFG.COLORS.card, { alpha: f });
+    }
     this.drawDebugNote();
   }
 
@@ -606,6 +760,69 @@ class Game {
     Gfx.text('click to start', 0, -80, 300, CFG.COLORS.card);
   }
 
+  /** Plain copy of the scorecard's Grand Total, above the left number fields. */
+  drawHudTotal() {
+    const T = CFG.TOTAL_TEXT;
+    Gfx.text(this.card[16] ?? 0, T.x, T.y, T.size, T.color, { maxWidth: T.maxWidth });
+    const G = CFG.TARGET_TEXT;                                            // each line's score above it, its end-of-round bonus below it
+    this.lines.forEach((v, i) => {
+      const x = G.x + this.lineShift(v), bonus = CFG.LINE_BONUSES[i] || 0;
+      Gfx.text(v, x, G.y, G.size, G.color);
+      if (bonus > 0) Gfx.text('+$' + bonus, x, G.below.y, G.below.size, G.below.color);
+    });
+    const F = CFG.HUD_FIELDS, n = CFG.HUD.numbers;
+    const values = { balance: '$' + this.gold, round: String(this.round), nextShop: this.movesToNextShop, bestRoll: this.bestRoll };
+    for (const f of F.fields) {
+      if (this.phase === 'shop' && f.at[0] === 'left') continue;           // left fields (and their texts) are hidden in the shop
+      const cx = n[f.at[0]], cy = n[f.at[1]];
+      Gfx.text(Text.t(f.label), cx + F.caption.dx, cy + F.caption.dy, F.caption.size, F.caption.color, { maxWidth: F.caption.maxWidth, align: 'left' });
+      Gfx.text(values[f.value], cx + F.value.dx, cy + F.value.dy, F.value.size, f.color, { maxWidth: F.value.maxWidth, align: 'left' });
+    }
+  }
+
+  /** Moves still to play before the next shop opens (the move being played counts). */
+  get movesToNextShop() {
+    const toMid = CFG.MOVES_PER_ROUND - CFG.MID_SHOP_AFTER_MOVES;                // movesLeft at which the halfway shop opens
+    if (this.phase === 'shop' && this.shopKind === 'end') return CFG.MID_SHOP_AFTER_MOVES;   // next round's halfway shop
+    if (this.movesLeft > toMid) return this.movesLeft - toMid;
+    return this.movesLeft;                                                       // the end-of-round shop
+  }
+
+  /** The top-right HUD, layer by layer (see CFG.HUD). The bar is brown back, blue fill (cropped to the progress), brown
+   *  outline on top, then the tick and the small heart. No text on it yet. */
+  /** Extra money for a round's total: the bonus of the highest line it reaches (they don't add up); 0 if it only reaches the first line. */
+  lineBonus(total) {
+    let bonus = 0;
+    this.lines.forEach((v, i) => { if (total >= v && (CFG.LINE_BONUSES[i] || 0) > 0) bonus = CFG.LINE_BONUSES[i]; });
+    return bonus;
+  }
+
+  /** The score at the right end of the bar: always BAR_OVERSHOOT x the highest line (110%). */
+  get barRange() { return Math.max(...this.lines) * CFG.BAR_OVERSHOOT; }
+
+  /** How far (stage px) a line with this score sits from the middle of the bar, where the tick image is drawn by default. */
+  lineShift(value) { return (value / this.barRange - 0.5) * (CFG.HUD.fillEdges.to - CFG.HUD.fillEdges.from); }
+
+  drawHud() {
+    const H = CFG.HUD, bar = H.bar, mk = H.marker, n = H.numbers;
+    const fillW = Assets.meta('hud_bar_fill').w;
+    const fill = clamp(this.bar.value / this.barRange, 0, 1);                 // the (eased) round's Grand Total on the 0..barRange scale
+    const keep = (H.fillEdges.from + fill * (H.fillEdges.to - H.fillEdges.from)) / fillW;
+    Gfx.sprite('hud_bar_back', bar.x, bar.y);
+    // the shadow of the blue bar's end: layered between back and fill, in its original spot at the halfway point and
+    // slid with the end of the blue bar, kept inside the bar by masking it with the bar's back sprite (it fades in over the first 3% so an empty bar has none)
+    const span = H.fillEdges.to - H.fillEdges.from;
+    Gfx.sprite('hud_bar_shadow', bar.x, bar.y, { maskBy: 'hud_bar_back', clip: [H.fillEdges.from, H.fillEdges.to], shiftX: (fill - 0.5) * span, ghost: (1 - clamp(fill / 0.03, 0, 1)) * 100 });
+    Gfx.sprite('hud_bar_fill', bar.x, bar.y, { cropRight: keep });
+    Gfx.sprite('hud_bar_outline', bar.x, bar.y);
+    for (const v of this.lines) {                                             // a line is white once the blue bar visibly reaches it (the eased bar, not the real score), orange before that
+      const reached = this.bar.value >= v, o = CFG.HUD.tickOpenOffset;        // the orange picture's line sits a little off the white one's spot in its image
+      Gfx.sprite(reached ? 'hud_bar_tick' : 'hud_bar_tick_open', bar.x + mk.dx + this.lineShift(v) + (reached ? 0 : o.dx), bar.y + mk.dy + (reached ? 0 : o.dy));
+    }
+    if (H.lineHeart) Gfx.sprite('hud_bar_heart', bar.x + mk.dx + this.lineShift(this.lines[0]), bar.y + mk.dy);
+    for (const x of this.phase === 'shop' ? [n.right] : [n.left, n.right]) for (const y of [n.top, n.bottom]) Gfx.sprite('hud_number', x, y);   // the left pair is hidden in the shop
+  }
+
   /** Row names (greyed out while the dice can't fill the row) and descriptions, printed on the text-free card. */
   drawCardText() {
     const C = CFG.CARD_TEXT, ink = CFG.COLORS.cardText, accent = CFG.COLORS.cardAccent;
@@ -630,7 +847,7 @@ class Game {
 
   drawZones() {
     for (let s = 0; s < CFG.SLOT_COUNT; s++) {
-      if (s < CFG.HAND_SLOTS ? s >= this.diceCount : (this.phase === 'finalScore' || this.phase === 'shop')) continue;
+      if (s < CFG.HAND_SLOTS ? s >= this.diceCount : this.phase === 'shop') continue;
       const p = this.slotXY(s);
       Gfx.sprite('drop_zone', p.x, p.y, { size: 80, ghost: 60 });
     }
@@ -701,9 +918,6 @@ class Game {
   }
 
   drawShop() {
-    const sign = CFG.SHOP_SIGN;
-    Gfx.sprite('shop_sign', sign.x, sign.y,
-      { dir: 90 + Math.sin(this.time * 160 * Math.PI / 180) * 5, size: 100 + Math.sin(this.time * 100 * Math.PI / 180) * 5 });
     for (const it of this.items) {
       if (!it.type) continue;
       const affordable = this.gold >= it.price;
@@ -732,7 +946,7 @@ class Game {
   window.game = game;                                   // handy for debugging in the console
   let last = performance.now(), acc = 0;
   (function frame(now) {
-    acc = Math.min(acc + (now - last) / 1000, 0.25); last = now;
+    acc += Math.min((now - last) / 1000, 0.25) * game.speed; last = now;   // real time (capped after a stall) x debug speed; the logic then always advances in exact 1/60 s steps
     while (acc >= CFG.STEP) { game.update(CFG.STEP); acc -= CFG.STEP; }
     game.draw();
     requestAnimationFrame(frame);

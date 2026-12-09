@@ -11,6 +11,14 @@ const Text = (() => {
       cancel: 'Cancel',
       nextRound: 'Next Round',
       reroll: 'Re-Roll - {price}',
+      hoverDie: 'Game Die', hoverHeart: 'Heart',            // headings of the hover info boxes
+      bodyS: 'Scores its dots', bodyA: '+5 points when scored', bodyM: '×(1 + 0.1 per dot) when scored',   // body text of a die's hover info, by face type
+      bodyG: 'Earns $5 when scored', bodyE: 'Face scores twice',
+      bodyFull: 'Survives one missed score target', bodyBroken: 'One more missed score target ends the run',   // the heart's, by state
+      gameOver: 'Game Over!', clickRestart: 'Click to restart',   // temporary, until there is a proper game over pop-up
+      tagFull: 'Full', tagBroken: 'Broken',                 // the red tag of the hover info: the heart's state ...
+      tagS: 'Standard', tagA: 'Add', tagM: 'Mult', tagG: 'Gold', tagE: 'Echo',   // ... or the type of the face a die shows (first letter of its face code)
+      hudBalance: 'Balance', hudRound: 'Round', hudNextShop: 'Next Shop', hudHighestRoll: 'Highest Roll',
 
       // --- scorecard ---  (\n = line break, <r>..</r> = red, <s>..</s> = small)
       cat1: 'Aces', cat2: 'Twos', cat3: 'Threes', cat4: 'Fours', cat5: 'Fives', cat6: 'Sixes',

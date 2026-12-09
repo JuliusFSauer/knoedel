@@ -4,10 +4,11 @@
  *  when index.html is opened straight from disk (no server needed). */
 const Assets = (() => {
   const IMAGES = [
-    'background', 'background_line', 'score_card', 'drop_zone', 'shop_sign', 'congratulations', 'youlose',
+    'background', 'background_line', 'score_card', 'drop_zone', 'game_over_overlay',
     'dice_bg_standard', 'dice_bg_mult', 'dice_bg_add', 'dice_bg_gold', 'dice_bg_echo', 'dice_shadow',
     'dice_face_1', 'dice_face_2', 'dice_face_3', 'dice_face_4', 'dice_face_5', 'dice_face_6',
-    'button_blank', 'roll_pips_1', 'roll_pips_2', 'roll_pips_3',
+    'hud_bar_tick_open', 'hud_number', 'hud_heart', 'hud_heart_broken', 'hud_panel', 'hud_bar_back', 'hud_bar_shadow', 'hud_bar_fill', 'hud_bar_outline', 'hud_bar_tick', 'hud_bar_heart',
+    'hover_info', 'hover_info_die', 'hover_info_bar', 'hover_face_bg', 'hover_face_bg_A', 'hover_face_bg_M', 'hover_face_bg_G', 'hover_face_bg_E', 'hover_face_pips_1', 'hover_face_pips_2', 'hover_face_pips_3', 'hover_face_pips_4', 'hover_face_pips_5', 'hover_face_pips_6', 'button_blank', 'roll_pips_1', 'roll_pips_2', 'roll_pips_3',
     'brush_a', 'brush_m', 'brush_g', 'brush_e', 'brush_l',
     'bucket_m', 'bucket_a', 'bucket_e', 'bucket_g', 'bucket_l',
     'score_add', 'score_again', ...[1, 2, 3, 4, 5, 6].flatMap(n => ['s', 'm', 'g'].map(t => `score_${t}${n}`)),
@@ -17,7 +18,8 @@ const Assets = (() => {
   // Rotation centres in image pixels where they are not simply the image centre.
   const CENTERS = { score_card: [915, 496] };   // image px of the stage origin
   // Images supplied at 1x instead of the usual 2x (drawn at the same on-screen size).
-  const ONE_X = new Set(['dice_bg_standard', 'dice_bg_add', 'dice_bg_mult', 'dice_bg_gold', 'dice_bg_echo',
+  const ONE_X = new Set(['game_over_overlay', 'hud_bar_tick_open', 'hover_info', 'hover_info_die', 'hover_face_bg', 'hover_face_bg_A', 'hover_face_bg_M', 'hover_face_bg_G', 'hover_face_bg_E', 'hover_face_pips_1', 'hover_face_pips_2', 'hover_face_pips_3', 'hover_face_pips_4', 'hover_face_pips_5', 'hover_face_pips_6', 'hover_info_bar', 'hud_number', 'hud_heart', 'hud_heart_broken', 'hud_panel', 'hud_bar_back', 'hud_bar_shadow', 'hud_bar_fill', 'hud_bar_outline', 'hud_bar_tick', 'hud_bar_heart',
+                         'dice_bg_standard', 'dice_bg_add', 'dice_bg_mult', 'dice_bg_gold', 'dice_bg_echo',
                          'brush_e', 'brush_l', 'bucket_m', 'bucket_a', 'bucket_e', 'bucket_g', 'bucket_l', 'score_again', 'button_blank', 'roll_pips_1', 'roll_pips_2', 'roll_pips_3', 'score_card']);
   const SVG_SIZE = { drop_zone: [168.58, 305.65] };   // stage px at 100%
 
@@ -45,6 +47,7 @@ const Assets = (() => {
     for (const [key, file] of Object.entries(MUSIC)) {
       music[key] = new Audio(`assets/sfx/${file}`);
       music[key].loop = true;
+      music[key].preservesPitch = music[key].mozPreservesPitch = music[key].webkitPreservesPitch = false;   // the playback rate changes pitch together with speed
       music[key].preload = 'auto';
       if (MUSIC_VIA_GRAPH) {
         music[key].volume = 1;
@@ -91,6 +94,9 @@ const Assets = (() => {
     if (musicGain[key]) musicGain[key].gain.value = v; else music[key].volume = v;
   }
 
+  /** Speed (and with it the pitch) of all music: 1 = normal. */
+  function setMusicRate(rate) { Object.values(music).forEach(a => { if (a.playbackRate !== rate) a.playbackRate = rate; }); }
+
   function meta(name) {
     const img = images[name];
     const svg = SVG_SIZE[name];
@@ -99,5 +105,5 @@ const Assets = (() => {
     return { img, w: img.naturalWidth, h: img.naturalHeight, cx: c[0], cy: c[1], res: ONE_X.has(name) ? 1 : 2 };
   }
 
-  return { load, play, startMusic, setMusicVolume, meta };
+  return { load, play, startMusic, setMusicVolume, setMusicRate, meta };
 })();
