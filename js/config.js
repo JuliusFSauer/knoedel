@@ -5,7 +5,7 @@
 const CFG = {
   STAGE_W: 1920,
   STAGE_H: 1080,
-  STEP: 1 / 60,                 // fixed logic step (the original ran at 60 fps)
+  STEP: 1 / 120,                // fixed logic step: 120 updates per second at 100% speed (50% = 60/s, 250% = 300/s). The original ran at 60 fps; the per-frame easing constants below are still given per 1/60 s and converted in game.js (perStep)
 
   // --- run rules ---
   MOVES_PER_ROUND: 13,          // one per scorecard row
@@ -94,7 +94,7 @@ const CFG = {
   // Hover info box (two same-size 1x layers: 'hover_info' panel + 'hover_info_bar' coloured bar), fixed to what is hovered:
   //  - a die: centred on it, above it (hand row) or below it (scoring row), `gap` stage px away from the die's current edge (was 21, now 40% less)
   //  - the heart: its top right corner sits at `heart` (the top right of the Balance field, nudged a little further out so the box covers it)
-  //  The box pops in and out by scaling from 0 to full size with the same easing as a die growing on hover (DIE_HOVER_SIZE, 0.2 per step),
+  //  The box pops in and out by scaling from 0 to full size with the same easing as a die growing on hover (DIE_HOVER_SIZE, 0.2 per 1/60 s),
   //  growing from the heart's top right corner / a hand-row die's bottom centre / a scoring-row die's top centre. Nothing shows for a moving die until it is within `nearHome` px of its slot. Hiding is twice as fast as showing (`hideLerp` 0.36 = two 0.2 steps per step).
   //  The growth origin sits `dieInset` px inside the die (past the box's edge) so the box seems to come out of it; for the heart it is the heart's
   //  pointed tip (`heartTip`, offset from the heart's centre at 100%). The box fades with its size: fully transparent at 15% size or less, fully opaque from 48% size, linear in between.
@@ -117,9 +117,9 @@ const CFG = {
     title: { top: 11, line: 51.3, gap: 5, scale: 0.85, boxLeft: 24, dx: 3, color: '#5b2c20', maxWidth: 380 } },
   // Losing: the screen stays as it is, a dark overlay fades in and the music slows to `musicRate` (pitch drops with it), both over `seconds`;
   // a click after that starts a new run (music back to normal at once).
-  GAME_OVER: { seconds: 0.6, musicRate: 0.65, titleY: 60, titleSize: 220, hintY: -90, hintSize: 110, color: '#efd2b5' },
+  GAME_OVER: { seconds: 0.6, musicRate: 0.65 },   // the texts are styled like the start screen's (see drawStartScreen)
   HEART_HOVER_SIZE: 120,        // the HUD heart's size (%) while hovered / dragged
-  DIE_SLOT_LERP: 0.0867,        // fraction of the remaining distance covered per frame when snapping to a slot (original 1/15, now 30% faster)
+  DIE_SLOT_LERP: 0.0867,        // fraction of the remaining distance covered per 1/60 s when snapping to a slot (original 1/15, now 30% faster)
   DIE_HALF_EXTENT: 82,          // half-width of the die art at 100% scale (stage px)
   DRAG_PRIME_DISTANCE: 70,      // a die counts as "dragged" once it is this far from home
   DRAGGED_DIE_ON_TOP: true,     // original drew dice in index order even while dragging
@@ -156,7 +156,7 @@ const CFG = {
 
   // --- scorecard gray-out (rows the played dice can't fill) ---
   GRAYOUT_ALPHA: 0.72,          // how much of its opacity a grayed-out row name loses
-  GRAYOUT_FADE: 0.22,           // fade speed per frame (0-1)
+  GRAYOUT_FADE: 0.22,           // fade speed per 1/60 s (0-1)
 
   // --- scorecard text (stage px / % text size; the card texture itself is text-free) ---
   CARD_TEXT: {
@@ -172,7 +172,10 @@ const CFG = {
 
   // --- debug ---
   DEBUG: true,                  // Ctrl+Ä: the next scored move ends the round (turn off before publishing)
-  DEBUG_SPEEDS: [0.5, 1, 3],    // Ctrl+Down / Ctrl+Up step through these game speeds (low / regular / high)
+  GAME_SPEEDS: [0.5, 1, 2.5],   // the three speed buttons at the bottom right (slow / regular / fast); Ctrl+Down / Ctrl+Up (debug) step through them too
+  SPEED_BUTTONS: { fade: 0.4, idleAlpha: 0.5, pad: 12,   // seconds a button takes to fade to its new opacity (linear), opacity of the unselected ones, extra click room around a picture
+    // the full-screen 1x sprites (they already sit in place): their visible boxes in image px (left, right, top, bottom), for clicking
+    boxes: [[1619, 1696, 1023, 1063], [1706, 1780, 1014, 1064], [1786, 1902, 1015, 1066]] },
 
   // --- UI positions ---
   ROLL_BUTTON: { x: 300, y: -420 },

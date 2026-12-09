@@ -30,6 +30,12 @@ function shopSlotPos(slot, diceCount) {
 const cardValueY = i => i <= 6 ? 444 - 60 * (i - 1) : i <= 13 ? -36 - 60 * (i - 7) : ({ 14: 84, 15: 24, 16: -460 })[i];
 const selectBarY = i => i <= 6 ? 450 - 60 * (i - 1) : -30 - 60 * (i - 7);
 
+/** The logic runs in steps of CFG.STEP (1/120 s); the easing constants below were tuned for 1/60 s steps. FRAME = how many old frames one step is (0.5),
+ *  perStep(k) turns an "approach k of the remaining distance per old frame" into the equivalent fraction per step, so every ease looks exactly as before. */
+const FRAME = CFG.STEP * 60;
+const perStep = k => 1 - Math.pow(1 - k, FRAME);
+// Things that must look the same at every game speed (draggables growing/shrinking, the info box, the die shake, particles, the select blink) run in real time:
+// real seconds per step = CFG.STEP / speed, so perReal(k) is the per-step fraction that gives the same ease per real 1/60 s whatever the speed.
 const inRect = (m, x, y, hw, hh) => Math.abs(m.x - x) <= hw && Math.abs(m.y - y) <= hh;
 
 // ---------------------------------------------------------------------------------------
@@ -70,8 +76,10 @@ class Game {
     Gfx.init(canvas);
     this.mouse = { x: 0, y: 0, down: false };
     this.started = false;
-    this.speedLevel = Math.max(0, CFG.DEBUG_SPEEDS.indexOf(1));       // index into CFG.DEBUG_SPEEDS, starts at regular speed
+    this.speedLevel = Math.max(0, CFG.GAME_SPEEDS.indexOf(1));       // index into CFG.GAME_SPEEDS, starts at regular speed
+    this.speedAlpha = CFG.GAME_SPEEDS.map((_, i) => i === this.speedLevel ? 1 : CFG.SPEED_BUTTONS.idleAlpha);   // the buttons' current opacities
     this.time = 0;
+    this.realTime = 0;                                  // seconds of real time (game time / speed), for effects that ignore the game speed
     this.popups = [];
     this.shopMix = 0;                                   // 0 = main theme, 1 = shop theme
     this.items = CFG.SHOP_ITEMS.map(p => new ShopItem(p));
@@ -279,6 +287,8 @@ class Game {
     const m = this.mouse;
     if (!this.started) { this.started = true; Assets.startMusic(); return; }
     if (this.phase === 'end') { if (this.endTimer > CFG.GAME_OVER.seconds) this.newRun(); return; }
+    const speedBtn = this.speedButtonAt(m);
+    if (speedBtn >= 0) { this.speedLevel = speedBtn; return; }
 
     if (this.heartHit(m)) { const h = this.heart; h.dragging = true; h.grab = { x: m.x - h.x, y: m.y - h.y }; return; }
     // dice (topmost = highest index)
@@ -372,12 +382,25 @@ class Game {
     }
   }
 
-  /** Game speed multiplier: 1 normally, CFG.DEBUG_SPEEDS[speedLevel] while debugging. Applied to the time fed to the fixed step in the main loop. */
-  get speed() { return CFG.DEBUG ? CFG.DEBUG_SPEEDS[this.speedLevel] : 1; }
+  /** Game speed multiplier: CFG.GAME_SPEEDS[speedLevel] (set with the speed buttons, or Ctrl+Up/Down in debug mode). Applied to the time fed to the fixed step in the main loop. */
+  perReal(k) { return 1 - Math.pow(1 - k, FRAME / this.speed); }
+  get speed() { return CFG.GAME_SPEEDS[this.speedLevel]; }
+
+  /** The speed buttons: each fades linearly (over SPEED_BUTTONS.fade seconds for a full change) to full opacity if selected, else to idleAlpha. `realDt` = real seconds. */
+  updateSpeedButtons(realDt) {
+    const B = CFG.SPEED_BUTTONS, step = (1 - B.idleAlpha) / B.fade * realDt;
+    this.speedAlpha = this.speedAlpha.map((a, i) => { const to = i === this.speedLevel ? 1 : B.idleAlpha; return a < to ? Math.min(to, a + step) : Math.max(to, a - step); });
+  }
+
+  /** Index of the speed button under the pointer, or -1. */
+  speedButtonAt(m) {
+    const B = CFG.SPEED_BUTTONS;
+    return B.boxes.findIndex(([l, r, t, b]) => inRect(m, (l + r) / 2 - 960, 540 - (t + b) / 2, (r - l) / 2 + B.pad, (b - t) / 2 + B.pad));
+  }
 
   /** DEBUG (Ctrl+Up / Ctrl+Down): one speed level up or down (low 50% / regular 100% / high 300%). */
   debugChangeSpeed(dir) {
-    this.speedLevel = clamp(this.speedLevel + dir, 0, CFG.DEBUG_SPEEDS.length - 1);
+    this.speedLevel = clamp(this.speedLevel + dir, 0, CFG.GAME_SPEEDS.length - 1);
     this.debugNote = { text: `DEBUG: game speed ${Math.round(this.speed * 100)}%`, t: 0 };
   }
 
@@ -415,24 +438,26 @@ class Game {
 
   update(dt) {
     this.time += dt;
+    this.realTime += dt / this.speed;
     if (!this.started) return;
     Scoring.updateTotals(this.card, CFG);
 
     switch (this.phase) {
       case 'score': this.updateScoring(dt); break;
       case 'scoreDone': this.updateScoreDone(dt); break;
-      case 'end': this.endTimer += dt; break;
+      case 'end': this.endTimer += dt / this.speed; break;   // the game over fade runs in real time whatever the game speed
     }
 
     this.updateBar(dt);
     this.dice.forEach(d => this.updateDie(d));
     this.updateHeart();
+    this.updateSpeedButtons(dt / this.speed);
     this.updateHoverInfo(dt);
     this.items.forEach(it => this.updateItem(it, dt));
     this.updateGrayOut();
     if (this.debugNote && (this.debugNote.t += dt / this.speed) > 3) this.debugNote = null;
     this.updatePopups(dt);
-    Chalk.update(dt);
+    Chalk.update(dt / this.speed);                       // particles too
     if (this.notice && (this.notice.t += dt) > CFG.FAIL_TEXT_TIME) this.notice = null;
     this.updateMusic(dt);
   }
@@ -512,18 +537,18 @@ class Game {
     if (d.dragging) {
       d.x = m.x - d.grab.x; d.y = m.y - d.grab.y;
     } else {
-      d.x = Math.abs(home.x - d.x) < 1 ? home.x : d.x + (home.x - d.x) * CFG.DIE_SLOT_LERP;
-      d.y = Math.abs(home.y - d.y) < 1 ? home.y : d.y + (home.y - d.y) * CFG.DIE_SLOT_LERP;
+      d.x = Math.abs(home.x - d.x) < 1 ? home.x : d.x + (home.x - d.x) * perStep(CFG.DIE_SLOT_LERP);
+      d.y = Math.abs(home.y - d.y) < 1 ? home.y : d.y + (home.y - d.y) * perStep(CFG.DIE_SLOT_LERP);
     }
     if (d.face > 0 && this.dieHit(d, m) && this.diceDraggable) {
-      d.size = lerp(d.size, CFG.DIE_HOVER_SIZE, 0.2);
-      d.primed = d.dragging && Math.abs(home.x - d.x) + Math.abs(home.y - d.y) > CFG.DRAG_PRIME_DISTANCE ? 5 : d.primed - 1;
+      d.size = lerp(d.size, CFG.DIE_HOVER_SIZE, this.perReal(0.2));
+      d.primed = d.dragging && Math.abs(home.x - d.x) + Math.abs(home.y - d.y) > CFG.DRAG_PRIME_DISTANCE ? Math.round(5 / FRAME) : d.primed - 1;   // 'recently' = 5 old frames
     } else {
-      d.size = lerp(d.size, CFG.DIE_SIZE, 0.2);
+      d.size = lerp(d.size, CFG.DIE_SIZE, this.perReal(0.2));
       d.primed--;
     }
-    d.pulse += CFG.STEP;
-    d.rot = lerp(d.rot, d.x - d.oldX, 0.2);             // tilt with horizontal speed
+    d.pulse += CFG.STEP / this.speed;                    // the shake of a counted die runs in real time
+    d.rot = lerp(d.rot, (d.x - d.oldX) / FRAME, perStep(0.2));   // tilt with horizontal speed (per old frame)
     d.oldX = d.x;
   }
 
@@ -535,10 +560,10 @@ class Game {
   updateHoverInfo(dt) {
     const hi = this.hoverInfo, want = this.phase === 'end' ? null : this.hoverTarget();
     if (want !== hi.want) { hi.want = want; hi.wait = 0; }   // the delay counts from the moment the pointer settles on a new thing, so it runs
-    else hi.wait += dt;                                       // alongside the old box shrinking away instead of after it
-    if (want && want === hi.target) hi.scale = lerp(hi.scale, 1, 0.2);
+    else hi.wait += dt / this.speed;                                       // alongside the old box shrinking away instead of after it
+    if (want && want === hi.target) hi.scale = lerp(hi.scale, 1, this.perReal(0.2));
     else {
-      hi.scale = lerp(hi.scale, 0, CFG.HOVER_INFO.hideLerp);
+      hi.scale = lerp(hi.scale, 0, this.perReal(CFG.HOVER_INFO.hideLerp));
       if (hi.scale < 0.01) { hi.scale = 0; if (!want || hi.wait >= CFG.HOVER_INFO.delay) hi.target = want; }
     }
   }
@@ -635,20 +660,20 @@ class Game {
     const h = this.heart, home = CFG.HUD.heart;
     if (h.dragging) { h.x = this.mouse.x - h.grab.x; h.y = this.mouse.y - h.grab.y; }
     else {
-      h.x = Math.abs(home.x - h.x) < 1 ? home.x : h.x + (home.x - h.x) * CFG.DIE_SLOT_LERP;
-      h.y = Math.abs(home.y - h.y) < 1 ? home.y : h.y + (home.y - h.y) * CFG.DIE_SLOT_LERP;
+      h.x = Math.abs(home.x - h.x) < 1 ? home.x : h.x + (home.x - h.x) * perStep(CFG.DIE_SLOT_LERP);
+      h.y = Math.abs(home.y - h.y) < 1 ? home.y : h.y + (home.y - h.y) * perStep(CFG.DIE_SLOT_LERP);
     }
-    h.rot = lerp(h.rot, h.x - h.oldX, 0.2);             // tilt with horizontal speed, like the dice
+    h.rot = lerp(h.rot, (h.x - h.oldX) / FRAME, perStep(0.2));   // tilt with horizontal speed, like the dice
     h.oldX = h.x;
-    h.size = lerp(h.size, this.heartHit(this.mouse) ? CFG.HEART_HOVER_SIZE : 100, 0.2);
+    h.size = lerp(h.size, this.heartHit(this.mouse) ? CFG.HEART_HOVER_SIZE : 100, this.perReal(0.2));
   }
 
   updateItem(it, dt) {
     if (this.phase !== 'shop') return;
     const hover = it.type && inRect(this.mouse, it.x, it.y + this.artDY(it), this.itemHalf(it), this.itemHalf(it));
-    it.size = lerp(it.size, this.itemRestSize(it) * (hover ? 1.2 : 1), 0.2);
+    it.size = lerp(it.size, this.itemRestSize(it) * (hover ? 1.2 : 1), this.perReal(0.2));
     if (it.dragging) { it.x = this.mouse.x - it.grab.x; it.y = this.mouse.y - it.grab.y; }
-    else { it.x = lerp(it.x, it.home.x, 1 / 9); it.y = lerp(it.y, it.home.y, 1 / 9); }
+    else { it.x = lerp(it.x, it.home.x, perStep(1 / 9)); it.y = lerp(it.y, it.home.y, perStep(1 / 9)); }
   }
 
   /** While choosing a row, rows whose combo the scoring-row dice can't fill fade to gray (still clickable). */
@@ -657,7 +682,7 @@ class Game {
     const row = selecting ? this.scoringRowCodes() : null;
     for (let i = 1; i <= 13; i++) {
       const target = selecting && this.card[i] === null && !Scoring.fits(row, i) ? 1 : 0;
-      this.gray[i] = lerp(this.gray[i], target, CFG.GRAYOUT_FADE);
+      this.gray[i] = lerp(this.gray[i], target, perStep(CFG.GRAYOUT_FADE));
       if (Math.abs(this.gray[i] - target) < 0.01) this.gray[i] = target;
     }
   }
@@ -725,12 +750,13 @@ class Game {
     if (this.notice) this.drawNotice(this.notice);
     if (shop) this.drawShop();
     if (this.started) Gfx.sprite(this.hearts < 2 ? 'hud_heart_broken' : 'hud_heart', this.heart.x, this.heart.y, { size: this.heart.size, dir: 90 + this.heart.rot });   // on top so it can be dragged over everything
+    this.speedAlpha.forEach((a, i) => Gfx.sprite(['speed_slow', 'speed_normal', 'speed_fast'][i], 0, 0, { ghost: (1 - a) * 100 }));
     this.drawHoverInfo();
     if (this.phase === 'end') {                                                    // temporary game over screen: the frozen scene under a fading dark overlay
       const O = CFG.GAME_OVER, f = clamp(this.endTimer / O.seconds, 0, 1), ghost = (1 - f) * 100;
       Gfx.sprite('game_over_overlay', 0, 0, { ghost });
-      Gfx.text(Text.t('gameOver'), 0, O.titleY, O.titleSize, O.color, { alpha: f });
-      Gfx.text(Text.t('clickRestart'), 0, O.hintY, O.hintSize, O.color, { alpha: f });
+      Gfx.text(Text.t('gameOver'), 0, 120, 700, CFG.COLORS.ink, { alpha: f });          // same size, place and colours as KNOEDEL / click to start
+      Gfx.text(Text.t('clickRestart'), 0, -80, 300, CFG.COLORS.card, { alpha: f });
     }
     this.drawDebugNote();
   }
@@ -898,7 +924,7 @@ class Game {
   }
 
   drawSelectBars() {
-    const flicker = Math.sin(this.time * 500 * Math.PI / 180) * 20;         // brightness -20..20
+    const flicker = Math.sin(this.realTime * 500 * Math.PI / 180) * 20;         // brightness -20..20
     const shade = Math.round(clamp(0x43 + flicker * 2.55, 0, 255)), g = Math.round(clamp(0x22 + flicker * 2.55, 0, 255)),
           b = Math.round(clamp(0x1d + flicker * 2.55, 0, 255));
     for (let i = 1; i <= 13; i++) {
@@ -938,7 +964,7 @@ class Game {
 }
 
 // ---------------------------------------------------------------------------------------
-//  Boot: fixed 60 Hz logic step, rendering every animation frame
+//  Boot: fixed 120 Hz logic step (at 100% speed), rendering every animation frame
 // ---------------------------------------------------------------------------------------
 (async function main() {
   await Assets.load();
@@ -946,7 +972,7 @@ class Game {
   window.game = game;                                   // handy for debugging in the console
   let last = performance.now(), acc = 0;
   (function frame(now) {
-    acc += Math.min((now - last) / 1000, 0.25) * game.speed; last = now;   // real time (capped after a stall) x debug speed; the logic then always advances in exact 1/60 s steps
+    acc += Math.min((now - last) / 1000, 0.25) * game.speed; last = now;   // real time (capped after a stall) x game speed; the logic then always advances in exact CFG.STEP (1/120 s) steps
     while (acc >= CFG.STEP) { game.update(CFG.STEP); acc -= CFG.STEP; }
     game.draw();
     requestAnimationFrame(frame);
