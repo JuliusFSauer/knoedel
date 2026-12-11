@@ -72,6 +72,8 @@ const CFG = {
   // Same art size / price tag spot as the buckets (BUCKET_ART_DY, BUCKET_PRICE_TEXT). Price = `price` +/- PRICE_VARIATION. weight is relative to a brush's weight of 1; at most one per shop.
   POTION: { price: 40, weight: 1.5 / 8 },   // 1.5 x the extra die's weight (1/8)
   TILT_MAX: 30,                 // dice, heart and shop items tilt with their horizontal speed, never more than this many degrees either way
+  // The ladybug sticker: dropped on a die it adds 1 pip to the showing side (6 becomes 1). Price = `price` +/- PRICE_VARIATION; weight like a brush's (one kind of paint = 1).
+  STICKER: { price: 8, weight: 1 },
   REROLL_PRICE: 5,              // re-roll the brushes
   SHOP_ITEMS: [{ x: -700, y: 240 }, { x: -340, y: 240 }, { x: -700, y: -240 }, { x: -340, y: -240 }],
   REROLL_POS: { x: -480, y: 0 },
@@ -115,8 +117,11 @@ const CFG = {
     // colour of the red tag per tag text (key = the Text key of the tag); a missing entry keeps the sprite's own red
     // colour of the <c>..</c> parts of the body text per face type (the tag's colour; Mult's red is the sprite's own)
     accentColors: { A: '#7070a3', M: '#c0483e', G: '#d58d27', E: '#743583', P: '#c0483e' },   // P: the potion's "heart" (the red of the tag sprite)
-    // two-segment panel ('hover_info_tall', shop paint): the second line is this many sprite px below the first (149 = 204 - 55, measured), with its tag and text arranged the same way under it
+    // two-segment panel ('hover_info_tall_buy', shop paint): the second line is this many sprite px below the first (149 = 204 - 55, measured), with its tag and text arranged the same way under it
     segment2: 149,
+    // the last segment of a shop item's box ('hover_info_buy' / 'hover_info_tall_buy'): no tag, just the buying instructions, centred between the last line and the panel's inside bottom edge.
+    // Measured from the sprite's bottom edge in sprite px: the last line's middle is `line` up, the panel's inside edge `inside` up.
+    buy: { line: 84, inside: 11.5, up: 2, lines: 2 },   // up: the text block sits this much higher than centred; lines: it is centred as if it had at least this many lines (so a one-line text starts where a two-line one does)
     luckySeconds: 8,            // the lucky tag's colours go once around the colour wheel in this many (real) seconds
     itemPad: 18,                // shop paint / potion: their pictures reach this much past the hit box, so the box keeps this much more distance
     tagColors: { tagS: '#7d4c32', tagA: '#7070a3', tagG: '#d58d27', tagE: '#743583' },

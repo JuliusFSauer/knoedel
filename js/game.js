@@ -60,7 +60,7 @@ class Die {
 class ShopItem {
   constructor(pos) {
     this.home = pos; this.x = pos.x; this.y = pos.y;
-    this.kind = 'brush';                                // 'brush' (paints the showing side) | 'bucket' (paints all six sides) | 'die' (an extra die) | 'potion' (heals the heart)
+    this.kind = 'brush';                                // 'brush' (paints the showing side) | 'bucket' (paints all six sides) | 'die' (an extra die) | 'potion' (heals the heart) | 'sticker' (+1 pip on the showing side)
     this.type = null;                                   // 'A' | 'M' | 'G' | 'E' | 'L' | 'D' (die) | null (sold / empty)
     this.price = 0;
     this.size = 100; this.dragging = false; this.grab = { x: 0, y: 0 };
@@ -179,6 +179,7 @@ class Game {
     ]);
     const dieOffered = this.diceCount < CFG.HAND_SLOTS;  // an extra die can show up (at most once) while there is room in the hand
     if (dieOffered) pool.push({ kind: 'die', type: 'D', price: this.dieItemPrice, weight: CFG.DIE_ITEM.weight });
+    pool.push({ kind: 'sticker', type: 'B', price: CFG.STICKER.price, weight: CFG.STICKER.weight });
     if (!this.potionUsed) pool.push({ kind: 'potion', type: 'P', price: CFG.POTION.price, weight: CFG.POTION.weight });
     const taken = new Set();                             // the die and the potion show up at most once per shop
     for (const it of this.items) {
@@ -242,7 +243,7 @@ class Game {
   dieHit(d, m) { return this.rolls !== CFG.ROLLS_PER_MOVE && inRect(m, d.x, d.y, CFG.DIE_HALF_EXTENT * d.size / 100, CFG.DIE_HALF_EXTENT * d.size / 100); }
 
   /** Buckets are drawn (and clicked) a bit higher than a brush at the same resting spot, see CFG.BUCKET_ART_DY. */
-  artDY(it) { return it.kind === 'bucket' || it.kind === 'potion' ? CFG.BUCKET_ART_DY : 0; }
+  artDY(it) { return it.kind === 'bucket' || it.kind === 'potion' || it.kind === 'sticker' ? CFG.BUCKET_ART_DY : 0; }
 
   /** Where a slot is right now: the shop lays the dice out differently from the game. */
   slotXY(slot) { return slotPos(slot, this.diceCount, this.phase === 'shop'); }
@@ -381,6 +382,15 @@ class Game {
       const die = zone >= 0 ? this.slots[zone] : null;
       if (die && die.face > 0 && it.type && this.phase === 'shop' && this.gold >= it.price) {
         const bucket = it.kind === 'bucket';
+        if (it.kind === 'sticker') {                                              // +1 pip on the showing side, 6 wraps around to 1
+          die.faces[die.face - 1] = die.code[0] + (Number(die.code[1]) % 6 + 1);
+          this.gold -= it.price;
+          Assets.play('buy');
+          die.pulse = 0;                                                         // same reaction as with a brush
+          Chalk.burst(die.x, die.y, 'P', CFG.BURST_EFFECT, 1.25);                // (in the colour of the pips)
+          it.type = null;
+          continue;
+        }
         const sides = bucket ? [0, 1, 2, 3, 4, 5] : [die.face - 1];               // a brush repaints the showing side, a bucket all six
         for (const i of sides) {
           const type = it.type === 'L' ? pickFrom(CFG.LUCKY_TYPES) : it.type;     // lucky = random enhanced face (per side for a bucket)
@@ -661,11 +671,12 @@ class Game {
   /** What a shop item's info box shows: panel sprite, heading, the first segment's text (+ the colour of its <c> parts), and for paint the second segment (a die's tag and text) or null. */
   itemHover(it) {
     const H = CFG.HOVER_INFO, T = type => Text.t(type);
-    if (it.kind === 'die') return { panel: 'hover_info', title: T('itemDie'), body: T('bodyItemDie'), second: null };
-    if (it.kind === 'potion') return { panel: 'hover_info', title: T('itemPotion'), body: T('bodyItemPotion'), accent: H.accentColors.P, second: null };
+    if (it.kind === 'die') return { panel: 'hover_info_buy', title: T('itemDie'), body: T('bodyItemDie'), buy: T('buyDie'), second: null };
+    if (it.kind === 'potion') return { panel: 'hover_info_buy', title: T('itemPotion'), body: T('bodyItemPotion'), buy: T('buyPotion'), accent: H.accentColors.P, second: null };
+    if (it.kind === 'sticker') return { panel: 'hover_info_buy', title: T('itemSticker'), body: T('bodySticker'), buy: T('buyPaint'), second: null };
     const ty = it.type, bucket = it.kind === 'bucket';
     return {
-      panel: 'hover_info_tall', title: T((bucket ? 'bucket' : 'brush') + ty),
+      panel: 'hover_info_tall_buy', buy: T('buyPaint'), title: T((bucket ? 'bucket' : 'brush') + ty),
       accent: ty === 'L' ? null : H.accentColors[ty],                                  // the effect's name in the text is in the tag's colour
       body: bucket ? Text.t('bodyBucket', { face: T('paint' + ty) }) : Text.t('bodyBrush', { a: ty === 'A' || ty === 'E' ? 'an' : 'a', face: T('paint' + ty) }),
       second: ty === 'L' ? { tag: T('tagL'), sprite: 'hover_info_bar_lucky', hue: this.realTime / H.luckySeconds * 360 % 360, body: T('bodyL') }   // lucky: its own colourful tag texture, turning through all colours
@@ -717,23 +728,29 @@ class Game {
     const first = { tag: this.hoverTagText(t), tint: H.tagColors[t.row || item ? 'tagS' : this.hoverTagKey(t)], body: bodyText, accent: item ? item.accent : !t.row && t !== 'heart' ? H.accentColors[t.code[0]] : null };
     const box = { cx, cy, k, ghost, w, h, wide };
     this.drawHoverSegment(box, 0, first);
-    if (item && item.second) this.drawHoverSegment(box, H.segment2, item.second);   // two-segment panel: a second line, below it the same arrangement again
+    if (item && item.second) this.drawHoverSegment(box, H.segment2, item.second);   // paint: a second line, below it the same arrangement again
+    if (item) this.drawHoverSegment(box, 0, { body: item.buy, region: [h - H.buy.line + (H.body.lineBottom - H.title.line) / 2 - H.buy.up, h - H.buy.inside - H.buy.up], minLines: H.buy.lines });   // the last segment: how to buy it
   }
 
   /** One tag (red bar + text) with its body text under it. `shift` = how many sprite px below the first line this segment's line is (0 = the first segment).
    *  seg = { tag, tint (tag colour or none), body, accent (colour of <c> pieces) }; box = the panel's full-size centre etc. */
   drawHoverSegment({ cx, cy, k, ghost, w, h, wide }, shift, seg) {
     const H = CFG.HOVER_INFO, bar = Assets.meta('hover_info_bar'), barH = bar.h / bar.res;
-    Gfx.sprite(seg.sprite || 'hover_info_bar', cx, cy + (h / 2 - barH / 2 - shift) * k, seg.tint ? { size: 100 * k, ghost, tint: seg.tint } : seg.hue ? { size: 100 * k, ghost, hue: seg.hue } : { size: 100 * k, ghost });
-    const G = H.tag, tfit = { maxWidth: G.right - G.left - 2 * G.pad };
-    const tink = Gfx.textInk(seg.tag, G.size, tfit);                              // ink box at full size (shrunk to the tag if it is too wide)
-    const tdx = (G.left + G.right) / 2 - w / 2 - (tink.left + tink.right) / 2;    // from the box's centre: the ink's centre on the tag's centre
-    const tdy = h / 2 - (G.top + G.bottom) / 2 - (tink.top + tink.bottom) / 2 + G.dy - shift;
-    Gfx.text(seg.tag, cx + tdx * k, cy + tdy * k, G.size * k, G.color, { maxWidth: tfit.maxWidth * k, alpha: 1 - ghost / 100 });
+    const G = H.tag;
+    if (seg.tag) {                                                                // (a segment without a tag is just text)
+      Gfx.sprite(seg.sprite || 'hover_info_bar', cx, cy + (h / 2 - barH / 2 - shift) * k, seg.tint ? { size: 100 * k, ghost, tint: seg.tint } : seg.hue ? { size: 100 * k, ghost, hue: seg.hue } : { size: 100 * k, ghost });
+      const tfit = { maxWidth: G.right - G.left - 2 * G.pad };
+      const tink = Gfx.textInk(seg.tag, G.size, tfit);                              // ink box at full size (shrunk to the tag if it is too wide)
+      const tdx = (G.left + G.right) / 2 - w / 2 - (tink.left + tink.right) / 2;    // from the box's centre: the ink's centre on the tag's centre
+      const tdy = h / 2 - (G.top + G.bottom) / 2 - (tink.top + tink.bottom) / 2 + G.dy - shift;
+      Gfx.text(seg.tag, cx + tdx * k, cy + tdy * k, G.size * k, G.color, { maxWidth: tfit.maxWidth * k, alpha: 1 - ghost / 100 });
+    }
     const T = H.title, B = H.body, left = T.boxLeft + T.dx + 1;                    // the heading's left ink edge, in sprite px
     const cap = Gfx.textInk('H', B.size, { align: 'left' }), capH = cap.top - cap.bottom;
-    const capTop = G.bottom + (G.top - B.lineBottom);                              // sprite px from the top: first line's capitals start as far under the tag as the tag is under the line
-    this.hoverBodyLines(seg.body, B.size, (wide ? B.right : B.rightDie) - left).forEach((line, i) => {
+    const lines = this.hoverBodyLines(seg.body, B.size, (wide ? B.right : B.rightDie) - left);
+    const capTop = seg.region ? (seg.region[0] + seg.region[1]) / 2 - ((Math.max(lines.length, seg.minLines || 1) - 1) * B.pitch + 1) * capH / 2   // no tag: the block of lines is centred in `region` (sprite px from the top)
+      : G.bottom + (G.top - B.lineBottom);                                          // sprite px from the top: first line's capitals start as far under the tag as the tag is under the line
+    lines.forEach((line, i) => {
       const plain = line.replace(/<\/?[rc]>/g, ''), ink = Gfx.textInk(plain, B.size, { align: 'left', xScale: B.xScale });
       const bx = -w / 2 + left - ink.left, by = h / 2 - (capTop + capH / 2 + i * B.pitch * capH) - shift;   // cap box centre of this line, from the box's centre
       let pre = '';                                                                                  // pieces in red (<r>..</r>) are drawn one after the other
@@ -1095,7 +1112,7 @@ class Game {
   drawShopPrices() {
     for (const it of this.items) {
       if (!it.type) continue;
-      const tag = it.kind === 'bucket' || it.kind === 'potion' ? CFG.BUCKET_PRICE_TEXT : it.kind === 'die' ? CFG.DIE_ITEM.priceText : CFG.PRICE_TEXT;
+      const tag = it.kind === 'bucket' || it.kind === 'potion' || it.kind === 'sticker' ? CFG.BUCKET_PRICE_TEXT : it.kind === 'die' ? CFG.DIE_ITEM.priceText : CFG.PRICE_TEXT;
       const text = CFG.PRICE_TEXT.size;
       const affordable = this.gold >= it.price;
       Gfx.text('$' + it.price, it.home.x + tag.dx, it.home.y + tag.dy, text, CFG.COLORS.outline, { alpha: affordable ? 1 : 0.5 });   // stays put while the brush is dragged
@@ -1112,7 +1129,7 @@ class Game {
         Gfx.sprite('dice_face_' + CFG.DIE_ITEM.face, it.x, it.y, opt);
         continue;
       }
-      const sprite = it.kind === 'potion' ? 'potion' : it.kind === 'bucket' ? CFG.BUCKET_SPRITES[it.type] : 'brush_' + it.type.toLowerCase();
+      const sprite = it.kind === 'potion' ? 'potion' : it.kind === 'sticker' ? 'sticker' : it.kind === 'bucket' ? CFG.BUCKET_SPRITES[it.type] : 'brush_' + it.type.toLowerCase();
       Gfx.sprite(sprite, it.x, it.y + this.artDY(it), { size: it.size, ghost: affordable ? 0 : 50, dir: 90 + it.rot });
     }
     for (const [pos, price] of [[CFG.REROLL_POS, CFG.REROLL_PRICE], [CFG.DICE_REROLL_POS, CFG.DICE_REROLL_PRICE]]) {

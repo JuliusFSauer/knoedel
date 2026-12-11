@@ -10,6 +10,7 @@ const Chalk = (() => {
     A: { fill: '#716a9e', light: '#9d97c9', hatch: '#4d4778' },
     G: { fill: '#de951f', light: '#f8c467', hatch: '#a8660a' },
     E: { fill: '#7a3086', light: '#a766b5', hatch: '#52205c' },
+    P: { fill: '#42261f', light: '#6b4a3f', hatch: '#2a1612' },   // the dark brown of the dice's pips (sticker)
   };
   const SIZE = 64, VARIANTS = 4;
   const rnd = (a, b) => a + Math.random() * (b - a);
@@ -106,7 +107,7 @@ const Chalk = (() => {
   // ---------------------------------------------------------------------------------------
   const particles = [];
 
-  /** Splurts `count` chalk bits of the given die type ('S' | 'M' | 'A' | 'G') out of (x, y). */
+  /** Splurts `count` chalk bits of the given die type ('S' | 'M' | 'A' | 'G' | 'E' | 'P' = pip brown) out of (x, y). */
   function burst(x, y, type, count, power = 1) {
     if (!sprites.S) build();
     for (let i = 0; i < count; i++) {
