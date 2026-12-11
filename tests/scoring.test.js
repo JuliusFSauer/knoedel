@@ -3,10 +3,12 @@ const eq=(a,b,m)=>{ if(a!==b) {console.log('FAIL',m,a,b); process.exitCode=1;} e
 eq(S.plan(['S3','S3','S1','S3','S2'],3).value,9,'threes = 9');
 eq(S.plan(['S3','S3','S3','S1','S2'],7).value,12,'3oak sum');
 eq(S.plan(['S3','S3','S1','S1','S2'],7).value,0,'3oak invalid');
-eq(S.plan(['S3','S3','S3','S1','S1'],9).value,16,'full house 11+5');
-eq(S.plan(['S1','S2','S3','S4','S6'],10).value,26,'small straight 16+10');
-eq(S.plan(['S1','S2','S3','S4','S5'],11).value,35,'large 15+20');
-eq(S.plan(['S4','S4','S4','S4','S4'],12).value,50,'knoedel 20+30');
+eq(S.plan(['S3','S3','S3','S1','S1'],9).value,14,'full house 11 x1.2 = 13.2 -> 14 (rounded up)');
+eq(S.plan(['S1','S2','S3','S4','S6'],10).value,23,'small straight 16 x1.4 = 22.4 -> 23');
+eq(S.plan(['S1','S2','S3','S4','S5'],11).value,24,'large 15 x1.6 = 24 exactly');
+eq(S.plan(['S4','S4','S4','S4','S4'],12).value,40,'knoedel 20 x2 = 40 exactly (no needless round-up)');
+eq(S.plan(['M3','S3','S3','S1','S1'],9).value,15,'full house with a mult die: exact 11.9 x1.2 = 14.28 -> 15 (rounded once, at the end)');
+eq(S.plan(['S5','S5','S5','S2','S2'],9).value,23,'full house 19 x1.2 = 22.8 -> 23');
 eq(S.plan(['G4','S2',null,null,null],2).steps.length,1,'upper skips non-matching');
 const p=S.plan(['M2','S3','A1','G5',null],13); // 2*1.2=2.4 +3=5.4 +1+5=11.4 +5 (+gold 5)
 eq(p.score,11.4+5,'chance mixed'); eq(p.steps.reduce((a,s)=>a+s.gold,0),5,'gold');

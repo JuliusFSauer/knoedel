@@ -98,8 +98,19 @@ const CFG = {
   //  growing from the heart's top right corner / a hand-row die's bottom centre / a scoring-row die's top centre. Nothing shows for a moving die until it is within `nearHome` px of its slot. Hiding is twice as fast as showing (`hideLerp` 0.36 = two 0.2 steps per step).
   //  The growth origin sits `dieInset` px inside the die (past the box's edge) so the box seems to come out of it; for the heart it is the heart's
   //  pointed tip (`heartTip`, offset from the heart's centre at 100%). The box fades with its size: fully transparent at 15% size or less, fully opaque from 48% size, linear in between.
-  HOVER_INFO: { delay: 0.2, gap: 12.6, nearHome: 15, hideLerp: 0.36, dieInset: 40, heartTip: { dx: -0.5, dy: -50.5 }, heart: { x: 955, y: 393 },
+  //  Score card rows (hover anywhere on a row of the card): rows from Aces to Bonus open downwards, all rows below Bonus upwards, right under / over the row's name (see `card`). It grows out of the name.
+  //  Upper rows, Total, Bonus and Grand Total show their description as body text, Chance a short text, the combos a pattern of five dice:
+  //  `pattern.span` = share of the box width from the first die's left edge to the last die's right edge, `y` = middle of the area under the tag (sprite px), `faceCentre` = middle of a
+  //  face sprite's picture in its own px, dice outside the pattern are `idleGhost` % transparent.
+  HOVER_INFO: { delay: 0.2,
+    // score card rows: `left`/`right` = where the pointer counts as on the card, `halfRow` = half the height of a row's hit area. The box opens right under (rows down to Bonus) or right over (the rows below)
+    // the row's name: its edge just covers (`cover` px) the ink of the neighbouring row's name; its left edge sits half the distance (Aces' name ink to the box's top) inside the card's outline (`edge`, stage x).
+    // `ink` = the panel's outline in sprite px (left, top, bottom).
+    card: { left: -910, right: -630, halfRow: 30, edge: -912, cover: 2, ink: { left: 3, top: 2, bottom: 208 } },
+    pattern: { span: 0.6, y: 153, centreX: 208.5, faceCentre: { x: 331, y: 171 }, idleGhost: 60 }, gap: 12.6, nearHome: 15, hideLerp: 0.36, dieInset: 40, heartTip: { dx: -0.5, dy: -50.5 }, heart: { x: 955, y: 393 },
     // colour of the red tag per tag text (key = the Text key of the tag); a missing entry keeps the sprite's own red
+    // colour of the <c>..</c> parts of the body text per face type (the tag's colour; Mult's red is the sprite's own)
+    accentColors: { A: '#7070a3', M: '#c0483e', G: '#d58d27' },
     tagColors: { tagS: '#7d4c32', tagA: '#7070a3', tagG: '#d58d27', tagE: '#743583' },
     // heading above the line: HUD caption font (Bevan) and colour. Measured on the 'hover_info' sprite in its own px (from its top left): the inside of the panel starts at `top`, the line's top edge is at `line`.
     // The text is scaled until the empty space between its ink and the panel's inside edge above equals `gap`, the empty space between its ink and the line below (≈ the 5 px gap of "Balance" over its brown field), and it is

@@ -12,12 +12,13 @@ const Text = (() => {
       nextRound: 'Next Round',
       reroll: 'Re-Roll - {price}',
       hoverDie: 'Game Die', hoverHeart: 'Heart',            // headings of the hover info boxes
-      bodyS: 'Scores its dots', bodyA: '+5 points when scored', bodyM: '×(1 + 0.1 per dot) when scored',   // body text of a die's hover info, by face type
-      bodyG: 'Earns $5 when scored', bodyE: 'Face scores twice',
+      bodyS: 'Scores its dots', bodyA: '<c>+5</c> points when scored', bodyM: '<c>×(1 + 0.1 per dot)</c> when scored',   // body text of a die's hover info, by face type (<c>..</c> = in the colour of the face type's tag)
+      bodyG: 'Earns <c>$5</c> when scored', bodyE: 'Face scores twice',
       bodyFull: 'Survives one missed score target', bodyBroken: 'One more missed score target ends the run',   // the heart's, by state
       gameOver: 'Game Over!', clickRestart: 'Click to restart',   // temporary, until there is a proper game over pop-up
       tagFull: 'Full', tagBroken: 'Broken',                 // the red tag of the hover info: the heart's state ...
       tagS: 'Standard', tagA: 'Add', tagM: 'Mult', tagG: 'Gold', tagE: 'Echo',   // ... or the type of the face a die shows (first letter of its face code)
+      tagCategory: 'Category', bodyChance: 'Any roll counts',   // hover info of a score card row: its tag and the text of the Chance row
       hudBalance: 'Balance', hudRound: 'Round', hudNextShop: 'Next Shop', hudHighestRoll: 'Highest Roll',
 
       // --- scorecard ---  (\n = line break, <r>..</r> = red, <s>..</s> = small)
@@ -26,7 +27,7 @@ const Text = (() => {
       cat11: 'Large\nStraight', cat12: 'Knoedel\n<s>(5 of a kind)</s>', cat13: 'Chance',
       descUpper: 'Count All <r>{n}</r>s',
       descAll: 'Score All\nDice',
-      descAllBonus: 'Score All\nDice +{bonus}',
+      descAllBonus: 'Score All\nDice ×{mult}',
       cardTotal: 'Total',        cardTotalDesc: 'Sum of All\nFields Above',
       cardBonus: 'Bonus',        cardBonusDesc: '+{bonus} if Total is\n{at} or Above',
       cardGrand: 'Grand\nTotal', cardGrandDesc: 'Sum of All\nFields Above',

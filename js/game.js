@@ -83,6 +83,7 @@ class Game {
     this.popups = [];
     this.shopMix = 0;                                   // 0 = main theme, 1 = shop theme
     this.items = CFG.SHOP_ITEMS.map(p => new ShopItem(p));
+    this.rowTargets = Array.from({ length: 17 }, (_, i) => ({ row: i }));   // one stable object per score card row (the hover info compares targets by identity)
     this.hoverInfo = { target: null, scale: 0, want: null, wait: 0 };        // the info box being shown (heart | die | null) and its pop-in scale 0..1
     this.heart = { x: CFG.HUD.heart.x, y: CFG.HUD.heart.y, size: 100, rot: 0, oldX: CFG.HUD.heart.x, dragging: false, grab: { x: 0, y: 0 } };   // the HUD heart: a toy, it can be dragged around and springs back home
     this.bindInput();
@@ -568,12 +569,73 @@ class Game {
     }
   }
 
+  /** Stage y of the middle of each score card row (1-13 the categories, 14 Total, 15 Bonus, 16 Grand Total). */
+  cardRowY(i) { const C = CFG.CARD_TEXT; return i <= 13 ? selectBarY(i) + C.rowOffset : ({ 14: C.totalY, 15: C.bonusY, 16: C.grandY })[i]; }
+
+  /** The score card row under the pointer (1-16), or 0. */
+  cardRowAt(m) {
+    const K = CFG.HOVER_INFO.card;
+    if (!this.gridVisible || m.x < K.left || m.x > K.right) return 0;
+    for (let i = 1; i <= 16; i++) if (Math.abs(m.y - this.cardRowY(i)) <= K.halfRow) return i;
+    return 0;
+  }
+
+  /** Rows from top to bottom as they sit on the card. */
+  static get ROW_ORDER() { return [1, 2, 3, 4, 5, 6, 14, 15, 7, 8, 9, 10, 11, 12, 13, 16]; }
+
+  /** Ink of a row's printed name on the card: its top and bottom edge (stage y). */
+  cardNameInk(i) {
+    const C = CFG.CARD_TEXT, name = Text.t(i <= 13 ? 'cat' + i : ({ 14: 'cardTotal', 15: 'cardBonus', 16: 'cardGrand' })[i]), y = this.cardRowY(i);
+    const ink = Gfx.richText(name, C.nameX, y, name.includes('\n') ? C.nameMulti : C.nameSingle, '#000', { scale: C.scale, maxWidth: C.nameMaxW, lineHeight: C.lineHeight, smallScale: C.smallScale, measure: true });
+    return { top: y + ink.top, bottom: y + ink.bottom };
+  }
+
+  /** Where a row's info box sits (its centre, stage px) and whether it opens downwards. */
+  rowBox(i) {
+    const H = CFG.HOVER_INFO, K = H.card, mt = Assets.meta('hover_info'), w = mt.w / mt.res, h = mt.h / mt.res, O = Game.ROW_ORDER, at = O.indexOf(i);
+    const down = at < O.indexOf(7);                                        // Aces .. Bonus open downwards, the rest upwards
+    const gap = this.cardNameInk(1).bottom - (this.cardNameInk(2).top + K.cover);   // Aces' name ink to the box's top (the same for every row)
+    const cx = K.edge + gap / 2 - K.ink.left + w / 2;
+    const cy = down ? this.cardNameInk(O[at + 1]).top + K.cover - h / 2 + K.ink.top : this.cardNameInk(O[at - 1]).bottom - K.cover + h / 2 - (h - 1 - K.ink.bottom);
+    return { cx, cy, w, h, down };
+  }
+
+  /** A row's name on one line, without markup ("Full\nHouse" -> "Full House", "Knoedel\n<s>(5 of a kind)</s>" -> "Knoedel"). */
+  rowTitle(i) {
+    const key = i <= 13 ? 'cat' + i : ({ 14: 'cardTotal', 15: 'cardBonus', 16: 'cardGrand' })[i];
+    return Text.t(key).replace(/<s>.*?<\/s>/g, '').replace(/<\/?[a-z]+>/g, '').replace(/\n/g, ' ').trim();
+  }
+
+  /** A row's description as one line of plain text (the card's second column). */
+  rowDescription(i) {
+    let d;
+    if (i <= Scoring.UPPER) d = Text.t('descUpper', { n: i });
+    else if (i === 14) d = Text.t('cardTotalDesc');
+    else if (i === 15) d = Text.t('cardBonusDesc', { bonus: CFG.UPPER_BONUS, at: CFG.UPPER_BONUS_AT });
+    else d = Text.t('cardGrandDesc');
+    return d.replace(/<\/?[a-qs-z]+>/g, '').replace(/\s*\n\s*/g, ' ');   // keeps <r> (red)
+  }
+
+  /** The five dice shown for a combo row: [number, part of the pattern?]. Rows without a pattern have none. */
+  rowPattern(i) {
+    return ({
+      7: [[5, 1], [5, 1], [5, 1], [2, 0], [3, 0]],
+      8: [[5, 1], [5, 1], [5, 1], [5, 1], [2, 0]],
+      9: [[3, 1], [3, 1], [5, 1], [5, 1], [5, 1]],
+      10: [[2, 1], [3, 1], [4, 1], [5, 1], [2, 0]],
+      11: [[2, 1], [3, 1], [4, 1], [5, 1], [6, 1]],
+      12: [[5, 1], [5, 1], [5, 1], [5, 1], [5, 1]],
+    })[i] || null;
+  }
+
   /** What the pointer is over that has an info box (nothing while something is being dragged or a die is moving; no dice while scoring): the heart or the topmost die. */
   hoverTarget() {
     const m = this.mouse;
     if (this.heart.dragging || this.dice.some(d => d.dragging) || this.items.some(it => it.dragging)) return null;
     if (this.heartHit(m)) return 'heart';
-    if (this.phase === 'score' || this.phase === 'scoreDone') return null;   // no die info while scoring
+    if (this.phase === 'score' || this.phase === 'scoreDone') return null;   // no die or row info while scoring
+    const row = this.cardRowAt(m);
+    if (row) return this.rowTargets[row];
     for (let i = this.dice.length - 1; i >= 0; i--) { const d = this.dice[i]; if (this.dieVisible(d) && d.face > 0 && this.dieHit(d, m)) return this.dieMoving(d) ? null : d; }
     return null;
   }
@@ -588,6 +650,10 @@ class Game {
       cx = H.heart.x - w / 2; cy = H.heart.y - h / 2;
       ax = this.heart.x + H.heartTip.dx * this.heart.size / 100; ay = this.heart.y + H.heartTip.dy * this.heart.size / 100;
     }
+    else if (t.row) {                                         // a score card row: left edge at the anchor, opening down (rows down to Bonus) or up (rows below Bonus)
+      const b = this.rowBox(t.row);
+      cx = b.cx; cy = b.cy; ax = CFG.CARD_TEXT.nameX; ay = this.cardRowY(t.row);   // grows out of the row's name
+    }
     else {
       const reach = CFG.DIE_HALF_EXTENT * t.size / 100 + H.gap + h / 2;   // from the die's centre to the box's centre
       cx = t.x; cy = t.inScoringRow ? t.y - reach : t.y + reach;          // hand row (bottom): above the die, scoring row (top): below it
@@ -595,10 +661,10 @@ class Game {
     }
     cx = ax + (cx - ax) * k; cy = ay + (cy - ay) * k;
     const ghost = (1 - clamp((k - 0.15) / (0.48 - 0.15), 0, 1)) * 100;   // fades with its size: fully transparent up to 15%, fully opaque from 48%
-    Gfx.sprite(t === 'heart' ? 'hover_info' : 'hover_info_die', cx, cy, { size: 100 * k, ghost });   // dice: the panel whose line is shorter (room for the face picture)
-    const tagKey = this.hoverTagKey(t), tagColor = H.tagColors[tagKey];
+    Gfx.sprite(t === 'heart' || t.row ? 'hover_info' : 'hover_info_die', cx, cy, { size: 100 * k, ghost });   // dice: the panel whose line is shorter (room for the face picture)
+    const tagKey = this.hoverTagKey(t), tagColor = H.tagColors[t.row ? 'tagS' : tagKey];   // rows: the colour of a standard die's tag
     Gfx.sprite('hover_info_bar', cx, cy, tagColor ? { size: 100 * k, ghost, tint: tagColor } : { size: 100 * k, ghost });
-    const T = H.title, str = Text.t(t === 'heart' ? 'hoverHeart' : 'hoverDie');   // heading above the line: HUD caption font and colour, scaled and faded with the box
+    const T = H.title, str = t.row ? this.rowTitle(t.row) : Text.t(t === 'heart' ? 'hoverHeart' : 'hoverDie');   // heading above the line: HUD caption font and colour, scaled and faded with the box
     const free = T.line - T.top, fit = { maxWidth: T.maxWidth, align: 'left' };
     const ink100 = Gfx.textInk(str, 100, fit), size = 100 * T.scale * (free - 2 * T.gap) / (ink100.top - ink100.bottom);   // size at which the ink leaves T.gap above and below
     const ink = Gfx.textInk(str, size, fit);                                                                      // (after shrinking to maxWidth, if that was needed)
@@ -609,14 +675,39 @@ class Game {
     const tdx = (G.left + G.right) / 2 - w / 2 - (tink.left + tink.right) / 2;    // from the box's centre: the ink's centre on the tag's centre
     const tdy = h / 2 - (G.top + G.bottom) / 2 - (tink.top + tink.bottom) / 2 + G.dy;
     Gfx.text(tag, cx + tdx * k, cy + tdy * k, G.size * k, G.color, { maxWidth: tfit.maxWidth * k, alpha: 1 - ghost / 100 });
-    if (t !== 'heart') this.drawHoverFaces(t, cx, cy, k, ghost);
+    if (t !== 'heart' && !t.row) this.drawHoverFaces(t, cx, cy, k, ghost);
+    const pattern = t.row && this.rowPattern(t.row);
+    if (pattern) this.drawHoverPattern(pattern, cx, cy, k, ghost, w);
     const B = H.body, left = T.boxLeft + T.dx + 1;                                 // the heading's left ink edge, in sprite px
     const cap = Gfx.textInk('H', B.size, { align: 'left' }), capH = cap.top - cap.bottom;
     const capTop = G.bottom + (G.top - B.lineBottom);                              // sprite px from the top: first line's capitals start as far under the tag as the tag is under the line
-    this.hoverBodyLines(Text.t('body' + (t === 'heart' ? (this.hearts < 2 ? 'Broken' : 'Full') : t.code[0])), B.size, (t === 'heart' ? B.right : B.rightDie) - left).forEach((line, i) => {
-      const ink = Gfx.textInk(line, B.size, { align: 'left', xScale: B.xScale });
+    const bodyText = t.row ? (t.row === 13 ? Text.t('bodyChance') : pattern ? '' : this.rowDescription(t.row))
+      : Text.t('body' + (t === 'heart' ? (this.hearts < 2 ? 'Broken' : 'Full') : t.code[0]));
+    this.hoverBodyLines(bodyText, B.size, (t === 'heart' || t.row ? B.right : B.rightDie) - left).forEach((line, i) => {
+      const plain = line.replace(/<\/?[rc]>/g, ''), ink = Gfx.textInk(plain, B.size, { align: 'left', xScale: B.xScale });
       const bx = -w / 2 + left - ink.left, by = h / 2 - (capTop + capH / 2 + i * B.pitch * capH);   // cap box centre of this line, from the box's centre
-      Gfx.text(line, cx + bx * k, cy + by * k, B.size * k, B.color, { alpha: 1 - ghost / 100, align: 'left', xScale: B.xScale });
+      let pre = '';                                                                                  // pieces in red (<r>..</r>) are drawn one after the other
+      line.split(/(<\/?[rc]>)/).reduce((red, part) => {
+        if (part === '<r>' || part === '<c>') return part[1]; if (part === '</r>' || part === '</c>') return false;
+        if (part) {
+          const adv = pre ? Gfx.textInk(pre, B.size, { align: 'left', xScale: B.xScale }).width : 0;
+          Gfx.text(part, cx + (bx + adv) * k, cy + by * k, B.size * k, red === 'r' ? CFG.COLORS.cardAccent : red === 'c' ? H.accentColors[t.code[0]] : B.color, { alpha: 1 - ghost / 100, align: 'left', xScale: B.xScale });
+          pre += part;
+        }
+        return red;
+      }, false);
+    });
+  }
+
+  /** Five dice in a row under the tag (a combo's pattern): the middle one in the middle of the area, the span from the first die's left to the last die's right edge is
+   *  CFG.HOVER_INFO.pattern.span of the box width; dice that are not part of the pattern are see-through. `w` = box width (stage px). */
+  drawHoverPattern(pattern, cx, cy, k, ghost, w) {
+    const P = CFG.HOVER_INFO.pattern, F = CFG.HOVER_INFO.faces, pitch = (P.span * w - F.w) / 4;
+    pattern.forEach(([n, on], j) => {
+      const X = P.centreX + (j - 2) * pitch, x = cx + (X - P.faceCentre.x) * k, y = cy + (P.faceCentre.y - P.y) * k;
+      const g = Math.min(100, ghost + (on ? 0 : CFG.HOVER_INFO.pattern.idleGhost * (1 - ghost / 100)));   // idle dice stay 60% transparent at full size, fading in with the box
+      Gfx.sprite('hover_face_bg', x, y, { size: 100 * k, ghost: g });
+      Gfx.sprite('hover_face_pips_' + n, x, y, { size: 100 * k, ghost: g });
     });
   }
 
@@ -640,7 +731,7 @@ class Game {
   /** Text on the red tag: the heart's state, or the type of the face a die shows. */
   /** The hover info's body text broken into at most CFG.HOVER_INFO.body.lines lines of at most `width` stage px. */
   hoverBodyLines(str, size, width) {
-    const lines = [], words = str.split(/\s+/);
+    const lines = [], words = str.split(/[ \n\t]+/);   // only real spaces break a line; non-breaking ones (U+00A0) hold words together
     let cur = '';
     for (const word of words) {
       const test = cur ? cur + ' ' + word : word, ink = Gfx.textInk(test, size, { align: 'left', xScale: CFG.HOVER_INFO.body.xScale });
@@ -648,10 +739,15 @@ class Game {
       else { lines.push(cur); cur = word; if (lines.length === CFG.HOVER_INFO.body.lines) break; }
     }
     if (lines.length < CFG.HOVER_INFO.body.lines && cur) lines.push(cur);
-    return lines.slice(0, CFG.HOVER_INFO.body.lines);
+    let open = '';                                                              // a coloured piece that runs over a line break continues in the next line
+    return lines.slice(0, CFG.HOVER_INFO.body.lines).map(l => {
+      l = open + l;
+      for (const [, tag] of l.matchAll(/<(\/?[rc])>/g)) open = tag[0] === '/' ? '' : '<' + tag + '>';
+      return (open ? l + '</' + open[1] + '>' : l).replace(/\u00a0/g, ' ');
+    });
   }
 
-  hoverTagKey(t) { return t === 'heart' ? (this.hearts < 2 ? 'tagBroken' : 'tagFull') : 'tag' + t.code[0]; }
+  hoverTagKey(t) { return t.row ? 'tagCategory' : t === 'heart' ? (this.hearts < 2 ? 'tagBroken' : 'tagFull') : 'tag' + t.code[0]; }
   hoverTagText(t) { return Text.t(this.hoverTagKey(t)); }
 
   heartHit(m) { return inRect(m, this.heart.x, this.heart.y, 67, 58.5); }
@@ -857,7 +953,7 @@ class Game {
     for (let i = 1; i <= 13; i++) {
       const cat = Scoring.CATEGORIES[i];
       const desc = i <= Scoring.UPPER ? Text.t('descUpper', { n: i })
-        : cat.bonus ? Text.t('descAllBonus', { bonus: cat.bonus }) : Text.t('descAll');
+        : cat.mult ? Text.t('descAllBonus', { mult: cat.mult }) : Text.t('descAll');
       rows.push({ y: selectBarY(i) + C.rowOffset, name: Text.t('cat' + i), desc, gray: this.gray[i] });
     }
     rows.push({ y: C.totalY, name: Text.t('cardTotal'), desc: Text.t('cardTotalDesc') });

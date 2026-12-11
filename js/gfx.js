@@ -110,7 +110,7 @@ const Gfx = (() => {
     const m = ctx.measureText(str);
     ctx.restore();
     const base = -capAscent / 2;                                       // baseline, relative to y (text() puts it capAscent/2 below y)
-    return { left: -m.actualBoundingBoxLeft * xScale, right: m.actualBoundingBoxRight * xScale, top: base + m.actualBoundingBoxAscent, bottom: base - m.actualBoundingBoxDescent };
+    return { width: m.width * xScale, left: -m.actualBoundingBoxLeft * xScale, right: m.actualBoundingBoxRight * xScale, top: base + m.actualBoundingBoxAscent, bottom: base - m.actualBoundingBoxDescent };
   }
 
   /** Mixes a #rrggbb colour toward white (amount 0-1), used for the hover glow on text. */
@@ -134,7 +134,7 @@ const Gfx = (() => {
 
   /** Multi-line text with light markup, centred on (x, y). The whole block shrinks to fit maxWidth.
    *  Only used on the score card, hence the card font by default. */
-  function richText(str, x, y, sizePct, color, { accent = color, alpha = 1, maxWidth = 0, lineHeight = 1.12, smallScale = 0.62, font = 'card', scale = 1 } = {}) {
+  function richText(str, x, y, sizePct, color, { accent = color, alpha = 1, maxWidth = 0, lineHeight = 1.12, smallScale = 0.62, font = 'card', scale = 1, measure = false } = {}) {
     const lines = parseRich(str);
     let px = CFG.FONT_BASE_PX * sizePct / 100;
     const scaleOf = seg => seg.small ? smallScale : 1;
@@ -150,6 +150,7 @@ const Gfx = (() => {
     for (let i = 1; i < lines.length; i++) centres.push(centres[i - 1] + lineHeight * (linePx(lines[i - 1]) + linePx(lines[i])) / 2);
     const shift = centres[centres.length - 1] / 2;
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.globalAlpha = alpha;
+    let top = -Infinity, bottom = Infinity;                        // measure: the ink's top and bottom, in stage px relative to y (y points up)
     lines.forEach((segs, i) => {
       ctx.font = Fonts.css(linePx(segs), font);
       const cap = ctx.measureText('H').actualBoundingBoxAscent || linePx(segs) * 0.7;
@@ -158,11 +159,13 @@ const Gfx = (() => {
       for (const sg of segs) {
         ctx.font = Fonts.css(px * scaleOf(sg), font);
         ctx.fillStyle = sg.accent ? accent : color;
-        ctx.fillText(sg.t, cx, base);
+        if (measure) { const m = ctx.measureText(sg.t); top = Math.max(top, sy(y) - (base - m.actualBoundingBoxAscent)); bottom = Math.min(bottom, sy(y) - (base + m.actualBoundingBoxDescent)); }
+        else ctx.fillText(sg.t, cx, base);
         cx += ctx.measureText(sg.t).width;
       }
     });
     ctx.restore();
+    if (measure) return { top, bottom };
   }
 
   /** Small plain system-font label for debug/temporary UI (left-aligned at x, y). */

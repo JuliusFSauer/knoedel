@@ -16,11 +16,11 @@ const Scoring = (() => {
     { id: 4, name: 'Fours' }, { id: 5, name: 'Fives' }, { id: 6, name: 'Sixes' },
     { id: 7, fail: 'Not Three of a Kind!', name: '3 of a kind', valid: c => c.some(n => n > 2) },
     { id: 8, fail: 'Not Four of a Kind!', name: '4 of a kind', valid: c => c.some(n => n > 3) },
-    { id: 9, fail: 'Not a Full House!', name: 'Full House', bonus: 5, valid: hasFullHouse },
-    { id: 10, fail: 'Not a Small Straight!', name: 'Small Straight', bonus: 10, valid: c => c[3] > 0 && c[4] > 0 &&
+    { id: 9, fail: 'Not a Full House!', name: 'Full House', mult: 1.2, valid: hasFullHouse },
+    { id: 10, fail: 'Not a Small Straight!', name: 'Small Straight', mult: 1.4, valid: c => c[3] > 0 && c[4] > 0 &&
         ((c[1] > 0 && c[2] > 0) || (c[2] > 0 && c[5] > 0) || (c[5] > 0 && c[6] > 0)) },
-    { id: 11, fail: 'Not a Large Straight!', name: 'Large Straight', bonus: 20, valid: c => [2, 3, 4, 5].every(n => c[n] > 0) && (c[1] > 0 || c[6] > 0) },
-    { id: 12, fail: 'Not a Knoedel!', name: 'Knoedel (5 of a kind)', bonus: 30, valid: c => c.some(n => n > 4) },
+    { id: 11, fail: 'Not a Large Straight!', name: 'Large Straight', mult: 1.6, valid: c => [2, 3, 4, 5].every(n => c[n] > 0) && (c[1] > 0 || c[6] > 0) },
+    { id: 12, fail: 'Not a Knoedel!', name: 'Knoedel (5 of a kind)', mult: 2, valid: c => c.some(n => n > 4) },
     { id: 13, name: 'Chance', valid: () => true },
   ];
   const UPPER = 6;
@@ -79,7 +79,8 @@ const Scoring = (() => {
       }
     });
 
-    score += cat.bonus || 0;
+    // the combo's multiplier works on the exact running score (nothing is rounded along the way); only the final result is rounded UP
+    score *= cat.mult || 1;
     // tiny epsilon so float noise (13.000000000000002) doesn't ceil up a point
     return { steps, valid: true, score, value: Math.ceil(score - 1e-9) };
   }
