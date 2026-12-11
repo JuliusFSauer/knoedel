@@ -68,6 +68,10 @@ const CFG = {
     priceText: { dx: 0, dy: -122 },                    // price tag relative to the item's resting spot (PRICE_TEXT is for brushes)
     drop: { x: 300, y: -170, hw: 420, hh: 175 },       // buy hit box (centre + half size) around the dice area on the right
   },
+  // The potion: dropped on a broken heart it heals it (the price is paid then); on a full heart it does nothing. Never offered again in a run once it has been used.
+  // Same art size / price tag spot as the buckets (BUCKET_ART_DY, BUCKET_PRICE_TEXT). Price = `price` +/- PRICE_VARIATION. weight is relative to a brush's weight of 1; at most one per shop.
+  POTION: { price: 40, weight: 1.5 / 8 },   // 1.5 x the extra die's weight (1/8)
+  TILT_MAX: 30,                 // dice, heart and shop items tilt with their horizontal speed, never more than this many degrees either way
   REROLL_PRICE: 5,              // re-roll the brushes
   SHOP_ITEMS: [{ x: -700, y: 240 }, { x: -340, y: 240 }, { x: -700, y: -240 }, { x: -340, y: -240 }],
   REROLL_POS: { x: -480, y: 0 },
@@ -110,7 +114,11 @@ const CFG = {
     pattern: { span: 0.6, y: 153, centreX: 208.5, faceCentre: { x: 331, y: 171 }, idleGhost: 60 }, gap: 12.6, nearHome: 15, hideLerp: 0.36, dieInset: 40, heartTip: { dx: -0.5, dy: -50.5 }, heart: { x: 955, y: 393 },
     // colour of the red tag per tag text (key = the Text key of the tag); a missing entry keeps the sprite's own red
     // colour of the <c>..</c> parts of the body text per face type (the tag's colour; Mult's red is the sprite's own)
-    accentColors: { A: '#7070a3', M: '#c0483e', G: '#d58d27' },
+    accentColors: { A: '#7070a3', M: '#c0483e', G: '#d58d27', E: '#743583', P: '#c0483e' },   // P: the potion's "heart" (the red of the tag sprite)
+    // two-segment panel ('hover_info_tall', shop paint): the second line is this many sprite px below the first (149 = 204 - 55, measured), with its tag and text arranged the same way under it
+    segment2: 149,
+    luckySeconds: 8,            // the lucky tag's colours go once around the colour wheel in this many (real) seconds
+    itemPad: 18,                // shop paint / potion: their pictures reach this much past the hit box, so the box keeps this much more distance
     tagColors: { tagS: '#7d4c32', tagA: '#7070a3', tagG: '#d58d27', tagE: '#743583' },
     // heading above the line: HUD caption font (Bevan) and colour. Measured on the 'hover_info' sprite in its own px (from its top left): the inside of the panel starts at `top`, the line's top edge is at `line`.
     // The text is scaled until the empty space between its ink and the panel's inside edge above equals `gap`, the empty space between its ink and the line below (≈ the 5 px gap of "Balance" over its brown field), and it is
@@ -129,6 +137,7 @@ const CFG = {
   // Losing: the screen stays as it is, a dark overlay fades in and the music slows to `musicRate` (pitch drops with it), both over `seconds`;
   // a click after that starts a new run (music back to normal at once).
   GAME_OVER: { seconds: 0.6, musicRate: 0.65 },   // the texts are styled like the start screen's (see drawStartScreen)
+  HEART_WIGGLE: { time: 0.4, swings: 2, angle: 12 },   // when the pointer arrives on the heart: it swings back and forth `swings` times over `time` real seconds, `angle` degrees at first, dying down
   HEART_HOVER_SIZE: 120,        // the HUD heart's size (%) while hovered / dragged
   DIE_SLOT_LERP: 0.0867,        // fraction of the remaining distance covered per 1/60 s when snapping to a slot (original 1/15, now 30% faster)
   DIE_HALF_EXTENT: 82,          // half-width of the die art at 100% scale (stage px)
@@ -184,7 +193,8 @@ const CFG = {
   // --- debug ---
   DEBUG: true,                  // Ctrl+Ä: the next scored move ends the round (turn off before publishing)
   GAME_SPEEDS: [0.5, 1, 2.5],   // the three speed buttons at the bottom right (slow / regular / fast); Ctrl+Down / Ctrl+Up (debug) step through them too
-  SPEED_BUTTONS: { fade: 0.4, idleAlpha: 0.5, pad: 12,   // seconds a button takes to fade to its new opacity (linear), opacity of the unselected ones, extra click room around a picture
+  // dx / dy: the pictures are moved this far (stage px, y up) from where they sit in their full-screen images, the click boxes with them
+  SPEED_BUTTONS: { dx: 4, dy: -4, fade: 0.4, idleAlpha: 0.5, pad: 12,   // seconds a button takes to fade to its new opacity (linear), opacity of the unselected ones, extra click room around a picture
     // the full-screen 1x sprites (they already sit in place): their visible boxes in image px (left, right, top, bottom), for clicking
     boxes: [[1619, 1696, 1023, 1063], [1706, 1780, 1014, 1064], [1786, 1902, 1015, 1066]] },
 

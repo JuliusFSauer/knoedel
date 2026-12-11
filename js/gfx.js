@@ -5,6 +5,8 @@ const Gfx = (() => {
   let ctx;
   const tint = document.createElement('canvas');
   const tintCtx = tint.getContext('2d');
+  const hued = document.createElement('canvas');       // scratch canvas for hue
+  const huedCtx = hued.getContext('2d');
   const masked = document.createElement('canvas');     // scratch canvas for maskBy
   const maskedCtx = masked.getContext('2d');
 
@@ -16,10 +18,17 @@ const Gfx = (() => {
   /** Draws a costume like a Scratch sprite.
    *  size: % scale, dir: Scratch direction (90 = upright), ghost: 0-100, brightness: 0-100,
    *  cropRight: 0-1, the fraction of the image (from the left) that is drawn,
-   *  tint: a CSS colour that replaces the picture's colour, maskBy: name of another costume whose opaque pixels are the only place this one shows, clip: [x0, x1] image px, only that horizontal band is visible (fixed in place), shiftX: image px the picture is slid sideways inside that clip */
-  function sprite(name, x, y, { size = 100, dir = 90, ghost = 0, brightness = 0, cropRight = 1, clip = null, shiftX = 0, maskBy = null, tint: tintColor = null } = {}) {
+   *  tint: a CSS colour that replaces the picture's colour, hue: degrees the picture's colours are turned around the colour wheel, maskBy: name of another costume whose opaque pixels are the only place this one shows, clip: [x0, x1] image px, only that horizontal band is visible (fixed in place), shiftX: image px the picture is slid sideways inside that clip */
+  function sprite(name, x, y, { size = 100, dir = 90, ghost = 0, brightness = 0, cropRight = 1, clip = null, shiftX = 0, maskBy = null, tint: tintColor = null, hue = 0 } = {}) {
     const m = Assets.meta(name);
     let src = m.img;
+    if (hue && 'filter' in ctx) {               // rotate every colour of the picture around the colour wheel by `hue` degrees (browsers without canvas filters just show it as it is)
+      hued.width = m.w; hued.height = m.h;
+      huedCtx.clearRect(0, 0, m.w, m.h);
+      huedCtx.filter = `hue-rotate(${hue}deg)`;
+      huedCtx.drawImage(src, 0, 0, m.w, m.h);
+      src = hued;
+    }
     if (brightness > 0) {                       // additive-ish lighten without reading pixels (works from file://)
       tint.width = m.w; tint.height = m.h;
       tintCtx.globalCompositeOperation = 'source-over';

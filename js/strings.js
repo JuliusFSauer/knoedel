@@ -18,6 +18,15 @@ const Text = (() => {
       gameOver: 'Game Over!', clickRestart: 'Click to restart',   // temporary, until there is a proper game over pop-up
       tagFull: 'Full', tagBroken: 'Broken',                 // the red tag of the hover info: the heart's state ...
       tagS: 'Standard', tagA: 'Add', tagM: 'Mult', tagG: 'Gold', tagE: 'Echo',   // ... or the type of the face a die shows (first letter of its face code)
+      tagItem: 'Item',                                       // shop items: the tag, ...
+      itemDie: 'Extra Game Die', bodyItemDie: 'Adds an extra game die to your dice',   // ... the extra die's heading and text ...
+      itemPotion: 'Health Potion', bodyItemPotion: 'Restores a broken <c>heart</c>. Will not appear again upon usage',   // ... the potion's
+      brushM: 'Red Brush', brushA: 'Blue Brush', brushG: 'Golden Brush', brushE: 'Purple Brush', brushL: 'Lucky Brush',   // brushes and buckets by kind of paint
+      bucketM: 'Red Bucket', bucketA: 'Blue Bucket', bucketG: 'Golden Bucket', bucketE: 'Purple Bucket', bucketL: 'Lucky Bucket',
+      bodyBrush: 'Turns current face of a die into {a} <c>{face}</c> face',   // {a} = a / an
+      bodyBucket: 'Turns all faces of a die into <c>{face}</c> faces',
+      paintM: 'Mult', paintA: 'Add', paintG: 'Gold', paintE: 'Echo', paintL: 'random',   // {face} in the two texts above
+      tagL: 'Lucky', bodyL: 'Random enhanced face',            // the lucky paint's second segment
       tagCategory: 'Category', bodyChance: 'Any roll counts',   // hover info of a score card row: its tag and the text of the Chance row
       hudBalance: 'Balance', hudRound: 'Round', hudNextShop: 'Next Shop', hudHighestRoll: 'Highest Roll',
 

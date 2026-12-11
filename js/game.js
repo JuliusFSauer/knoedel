@@ -60,10 +60,11 @@ class Die {
 class ShopItem {
   constructor(pos) {
     this.home = pos; this.x = pos.x; this.y = pos.y;
-    this.kind = 'brush';                                // 'brush' (paints the showing side) | 'bucket' (paints all six sides) | 'die' (an extra die)
+    this.kind = 'brush';                                // 'brush' (paints the showing side) | 'bucket' (paints all six sides) | 'die' (an extra die) | 'potion' (heals the heart)
     this.type = null;                                   // 'A' | 'M' | 'G' | 'E' | 'L' | 'D' (die) | null (sold / empty)
     this.price = 0;
     this.size = 100; this.dragging = false; this.grab = { x: 0, y: 0 };
+    this.rot = 0; this.oldX = pos.x;                    // tilt with horizontal speed, like the dice and the heart
   }
 }
 
@@ -85,7 +86,7 @@ class Game {
     this.items = CFG.SHOP_ITEMS.map(p => new ShopItem(p));
     this.rowTargets = Array.from({ length: 17 }, (_, i) => ({ row: i }));   // one stable object per score card row (the hover info compares targets by identity)
     this.hoverInfo = { target: null, scale: 0, want: null, wait: 0 };        // the info box being shown (heart | die | null) and its pop-in scale 0..1
-    this.heart = { x: CFG.HUD.heart.x, y: CFG.HUD.heart.y, size: 100, rot: 0, oldX: CFG.HUD.heart.x, dragging: false, grab: { x: 0, y: 0 } };   // the HUD heart: a toy, it can be dragged around and springs back home
+    this.heart = { x: CFG.HUD.heart.x, y: CFG.HUD.heart.y, size: 100, rot: 0, oldX: CFG.HUD.heart.x, pulse: Infinity, wiggle: Infinity, hovered: false, dragging: false, grab: { x: 0, y: 0 } };   // the HUD heart: a toy, it can be dragged around and springs back home
     this.bindInput();
     this.newRun();
   }
@@ -98,6 +99,7 @@ class Game {
     this.bar = { value: 0, from: 0, to: 0, t: 1 };      // the blue bar's displayed score and its current ease-out move
     this.bestRoll = 0;                                  // most points one move has scored this run (HUD: Highest Roll)
     this.gold = CFG.START_GOLD;
+    this.potionUsed = false;                            // a used potion never shows up in the shop again this run
     this.hearts = 2;                                    // 2 = full heart, 1 = broken heart (a missed target costs one), 0 = run over
     this.diceCount = CFG.DICE_COUNT;
     this.dice = Array.from({ length: this.diceCount }, (_, i) => new Die(i));
@@ -177,17 +179,19 @@ class Game {
     ]);
     const dieOffered = this.diceCount < CFG.HAND_SLOTS;  // an extra die can show up (at most once) while there is room in the hand
     if (dieOffered) pool.push({ kind: 'die', type: 'D', price: this.dieItemPrice, weight: CFG.DIE_ITEM.weight });
-    let dieTaken = false;
+    if (!this.potionUsed) pool.push({ kind: 'potion', type: 'P', price: CFG.POTION.price, weight: CFG.POTION.weight });
+    const taken = new Set();                             // the die and the potion show up at most once per shop
     for (const it of this.items) {
-      const choices = dieTaken ? pool.filter(p => p.kind !== 'die') : pool;
+      const choices = pool.filter(p => !taken.has(p.kind));
       const total = choices.reduce((sum, p) => sum + p.weight, 0);
       let roll = Math.random() * total;
       const pick = choices.find(p => (roll -= p.weight) < 0) || choices[choices.length - 1];
       it.kind = pick.kind;
       it.type = pick.type;
       it.price = pick.kind === 'die' ? pick.price : pick.price + rand(-CFG.PRICE_VARIATION, CFG.PRICE_VARIATION);
-      if (pick.kind === 'die') dieTaken = true;
+      if (pick.kind === 'die' || pick.kind === 'potion') taken.add(pick.kind);
     }
+    if (this.hoverInfo.target instanceof ShopItem) Object.assign(this.hoverInfo, { target: null, scale: 0, want: null, wait: 0 });   // the item under an open box was swapped: the box starts over
   }
 
   /** 40 for the first extra die, 10 more for each following one. */
@@ -215,7 +219,7 @@ class Game {
     this.slots[die.slot] = die;
     die.face = CFG.DIE_ITEM.face;
     die.x = die.oldX = it.x; die.y = it.y;              // same position, no tilt, same size as the icon: the swap is invisible
-    die.size = it.size;
+    die.size = it.size; die.rot = it.rot;                 // (the tilt carries over too)
     this.gold -= it.price;
     it.type = null;
     this.refreshDieItems();                             // other die items (there are none) / price follow the new count
@@ -238,7 +242,7 @@ class Game {
   dieHit(d, m) { return this.rolls !== CFG.ROLLS_PER_MOVE && inRect(m, d.x, d.y, CFG.DIE_HALF_EXTENT * d.size / 100, CFG.DIE_HALF_EXTENT * d.size / 100); }
 
   /** Buckets are drawn (and clicked) a bit higher than a brush at the same resting spot, see CFG.BUCKET_ART_DY. */
-  artDY(it) { return it.kind === 'bucket' ? CFG.BUCKET_ART_DY : 0; }
+  artDY(it) { return it.kind === 'bucket' || it.kind === 'potion' ? CFG.BUCKET_ART_DY : 0; }
 
   /** Where a slot is right now: the shop lays the dice out differently from the game. */
   slotXY(slot) { return slotPos(slot, this.diceCount, this.phase === 'shop'); }
@@ -365,6 +369,14 @@ class Game {
         if (it.type && this.phase === 'shop' && this.gold >= it.price && this.diceCount < CFG.HAND_SLOTS && inRect(m, D.x, D.y, D.hw, D.hh)) this.buyDie(it);
         continue;
       }
+      if (it.kind === 'potion') {                                                 // dropped on a broken heart: heals it (and is used up for the run); on a full heart nothing happens
+        if (it.type && this.phase === 'shop' && this.gold >= it.price && this.hearts === 1 && this.heartHit(m)) {
+          this.hearts = 2; this.potionUsed = true; this.gold -= it.price; it.type = null;
+          this.heart.pulse = 0;                                                      // the heart shakes like a counted die
+          Assets.play('buy');
+        }
+        continue;
+      }
       const zone = this.zoneAt(m);
       const die = zone >= 0 ? this.slots[zone] : null;
       if (die && die.face > 0 && it.type && this.phase === 'shop' && this.gold >= it.price) {
@@ -396,7 +408,7 @@ class Game {
   /** Index of the speed button under the pointer, or -1. */
   speedButtonAt(m) {
     const B = CFG.SPEED_BUTTONS;
-    return B.boxes.findIndex(([l, r, t, b]) => inRect(m, (l + r) / 2 - 960, 540 - (t + b) / 2, (r - l) / 2 + B.pad, (b - t) / 2 + B.pad));
+    return B.boxes.findIndex(([l, r, t, b]) => inRect(m, (l + r) / 2 - 960 + B.dx, 540 - (t + b) / 2 + B.dy, (r - l) / 2 + B.pad, (b - t) / 2 + B.pad));
   }
 
   /** DEBUG (Ctrl+Up / Ctrl+Down): one speed level up or down (low 50% / regular 100% / high 300%). */
@@ -549,8 +561,13 @@ class Game {
       d.primed--;
     }
     d.pulse += CFG.STEP / this.speed;                    // the shake of a counted die runs in real time
-    d.rot = lerp(d.rot, (d.x - d.oldX) / FRAME, perStep(0.2));   // tilt with horizontal speed (per old frame)
-    d.oldX = d.x;
+    this.tilt(d);
+  }
+
+  /** Tilt (degrees, o.rot) of a die, the heart or a shop item: eases toward its horizontal speed (px per old frame = degrees), at most CFG.TILT_MAX either way. Call once per step, after moving. */
+  tilt(o) {
+    o.rot = clamp(lerp(o.rot, (o.x - o.oldX) / FRAME, perStep(0.2)), -CFG.TILT_MAX, CFG.TILT_MAX);
+    o.oldX = o.x;
   }
 
   /** A die that is being dragged or is still gliding to its slot (once it is within CFG.HOVER_INFO.nearHome px of its slot it counts as settled). */
@@ -636,14 +653,32 @@ class Game {
     if (this.phase === 'score' || this.phase === 'scoreDone') return null;   // no die or row info while scoring
     const row = this.cardRowAt(m);
     if (row) return this.rowTargets[row];
+    if (this.phase === 'shop') for (const it of this.items) if (it.type && inRect(m, it.x, it.y + this.artDY(it), this.itemHalf(it), this.itemHalf(it))) return it;   // a shop item
     for (let i = this.dice.length - 1; i >= 0; i--) { const d = this.dice[i]; if (this.dieVisible(d) && d.face > 0 && this.dieHit(d, m)) return this.dieMoving(d) ? null : d; }
     return null;
+  }
+
+  /** What a shop item's info box shows: panel sprite, heading, the first segment's text (+ the colour of its <c> parts), and for paint the second segment (a die's tag and text) or null. */
+  itemHover(it) {
+    const H = CFG.HOVER_INFO, T = type => Text.t(type);
+    if (it.kind === 'die') return { panel: 'hover_info', title: T('itemDie'), body: T('bodyItemDie'), second: null };
+    if (it.kind === 'potion') return { panel: 'hover_info', title: T('itemPotion'), body: T('bodyItemPotion'), accent: H.accentColors.P, second: null };
+    const ty = it.type, bucket = it.kind === 'bucket';
+    return {
+      panel: 'hover_info_tall', title: T((bucket ? 'bucket' : 'brush') + ty),
+      accent: ty === 'L' ? null : H.accentColors[ty],                                  // the effect's name in the text is in the tag's colour
+      body: bucket ? Text.t('bodyBucket', { face: T('paint' + ty) }) : Text.t('bodyBrush', { a: ty === 'A' || ty === 'E' ? 'an' : 'a', face: T('paint' + ty) }),
+      second: ty === 'L' ? { tag: T('tagL'), sprite: 'hover_info_bar_lucky', hue: this.realTime / H.luckySeconds * 360 % 360, body: T('bodyL') }   // lucky: its own colourful tag texture, turning through all colours
+        : { tag: T('tag' + ty), tint: H.tagColors['tag' + ty], body: T('body' + ty), accent: H.accentColors[ty] },   // the same as a die of that kind shows
+    };
   }
 
   drawHoverInfo() {
     const t = this.hoverInfo.target, k = this.hoverInfo.scale;
     if (!t || k <= 0) return;
-    const H = CFG.HOVER_INFO, mt = Assets.meta('hover_info');
+    const H = CFG.HOVER_INFO, item = t instanceof ShopItem ? this.itemHover(t) : null;
+    const panel = item ? item.panel : t === 'heart' || t.row ? 'hover_info' : 'hover_info_die';   // dice: the panel whose line is shorter (room for the face picture)
+    const mt = Assets.meta(panel);
     const w = mt.w / mt.res, h = mt.h / mt.res;               // stage px
     let cx, cy, ax, ay;                                       // full-size centre, and the point the box grows from
     if (t === 'heart') {                                      // the box's top right corner ends at H.heart and starts from the heart's tip
@@ -654,6 +689,11 @@ class Game {
       const b = this.rowBox(t.row);
       cx = b.cx; cy = b.cy; ax = CFG.CARD_TEXT.nameX; ay = this.cardRowY(t.row);   // grows out of the row's name
     }
+    else if (item) {                                          // a shop item: top row opens downwards, bottom row upwards, centred on the item
+      const iy = t.y + this.artDY(t), reach = this.itemHalf(t) + (t.kind === 'die' ? 0 : H.itemPad) + H.gap + h / 2, below = t.home.y > 0;
+      cx = t.x; cy = below ? iy - reach : iy + reach;
+      ax = cx; ay = below ? cy + h / 2 + H.dieInset : cy - h / 2 - H.dieInset;
+    }
     else {
       const reach = CFG.DIE_HALF_EXTENT * t.size / 100 + H.gap + h / 2;   // from the die's centre to the box's centre
       cx = t.x; cy = t.inScoringRow ? t.y - reach : t.y + reach;          // hand row (bottom): above the die, scoring row (top): below it
@@ -661,37 +701,47 @@ class Game {
     }
     cx = ax + (cx - ax) * k; cy = ay + (cy - ay) * k;
     const ghost = (1 - clamp((k - 0.15) / (0.48 - 0.15), 0, 1)) * 100;   // fades with its size: fully transparent up to 15%, fully opaque from 48%
-    Gfx.sprite(t === 'heart' || t.row ? 'hover_info' : 'hover_info_die', cx, cy, { size: 100 * k, ghost });   // dice: the panel whose line is shorter (room for the face picture)
-    const tagKey = this.hoverTagKey(t), tagColor = H.tagColors[t.row ? 'tagS' : tagKey];   // rows: the colour of a standard die's tag
-    Gfx.sprite('hover_info_bar', cx, cy, tagColor ? { size: 100 * k, ghost, tint: tagColor } : { size: 100 * k, ghost });
-    const T = H.title, str = t.row ? this.rowTitle(t.row) : Text.t(t === 'heart' ? 'hoverHeart' : 'hoverDie');   // heading above the line: HUD caption font and colour, scaled and faded with the box
+    Gfx.sprite(panel, cx, cy, { size: 100 * k, ghost });
+    const T = H.title, str = item ? item.title : t.row ? this.rowTitle(t.row) : Text.t(t === 'heart' ? 'hoverHeart' : 'hoverDie');   // heading above the line: HUD caption font and colour, scaled and faded with the box
     const free = T.line - T.top, fit = { maxWidth: T.maxWidth, align: 'left' };
     const ink100 = Gfx.textInk(str, 100, fit), size = 100 * T.scale * (free - 2 * T.gap) / (ink100.top - ink100.bottom);   // size at which the ink leaves T.gap above and below
     const ink = Gfx.textInk(str, size, fit);                                                                      // (after shrinking to maxWidth, if that was needed)
     const dx = -w / 2 + T.boxLeft + T.dx - ink.left + 1, dy = h / 2 - (T.top + T.line) / 2 - (ink.top + ink.bottom) / 2 - 2;   // from the box's centre at full size: puts the ink's left edge on the red bar's, and centres the ink between the panel's edge and the line
     Gfx.text(str, cx + dx * k, cy + dy * k, size * k, T.color, { maxWidth: T.maxWidth * k, alpha: 1 - ghost / 100, align: 'left' });
-    const G = H.tag, tag = this.hoverTagText(t), tfit = { maxWidth: G.right - G.left - 2 * G.pad };
-    const tink = Gfx.textInk(tag, G.size, tfit);                                  // ink box at full size (shrunk to the tag if it is too wide)
-    const tdx = (G.left + G.right) / 2 - w / 2 - (tink.left + tink.right) / 2;    // from the box's centre: the ink's centre on the tag's centre
-    const tdy = h / 2 - (G.top + G.bottom) / 2 - (tink.top + tink.bottom) / 2 + G.dy;
-    Gfx.text(tag, cx + tdx * k, cy + tdy * k, G.size * k, G.color, { maxWidth: tfit.maxWidth * k, alpha: 1 - ghost / 100 });
-    if (t !== 'heart' && !t.row) this.drawHoverFaces(t, cx, cy, k, ghost);
+    if (t !== 'heart' && !t.row && !item) this.drawHoverFaces(t, cx, cy, k, ghost);
     const pattern = t.row && this.rowPattern(t.row);
     if (pattern) this.drawHoverPattern(pattern, cx, cy, k, ghost, w);
-    const B = H.body, left = T.boxLeft + T.dx + 1;                                 // the heading's left ink edge, in sprite px
+    const wide = t === 'heart' || t.row || item;                                   // the panels with the long line (more room for text)
+    const bodyText = item ? item.body : t.row ? (t.row === 13 ? Text.t('bodyChance') : pattern ? '' : this.rowDescription(t.row))
+      : Text.t('body' + (t === 'heart' ? (this.hearts < 2 ? 'Broken' : 'Full') : t.code[0]));
+    const first = { tag: this.hoverTagText(t), tint: H.tagColors[t.row || item ? 'tagS' : this.hoverTagKey(t)], body: bodyText, accent: item ? item.accent : !t.row && t !== 'heart' ? H.accentColors[t.code[0]] : null };
+    const box = { cx, cy, k, ghost, w, h, wide };
+    this.drawHoverSegment(box, 0, first);
+    if (item && item.second) this.drawHoverSegment(box, H.segment2, item.second);   // two-segment panel: a second line, below it the same arrangement again
+  }
+
+  /** One tag (red bar + text) with its body text under it. `shift` = how many sprite px below the first line this segment's line is (0 = the first segment).
+   *  seg = { tag, tint (tag colour or none), body, accent (colour of <c> pieces) }; box = the panel's full-size centre etc. */
+  drawHoverSegment({ cx, cy, k, ghost, w, h, wide }, shift, seg) {
+    const H = CFG.HOVER_INFO, bar = Assets.meta('hover_info_bar'), barH = bar.h / bar.res;
+    Gfx.sprite(seg.sprite || 'hover_info_bar', cx, cy + (h / 2 - barH / 2 - shift) * k, seg.tint ? { size: 100 * k, ghost, tint: seg.tint } : seg.hue ? { size: 100 * k, ghost, hue: seg.hue } : { size: 100 * k, ghost });
+    const G = H.tag, tfit = { maxWidth: G.right - G.left - 2 * G.pad };
+    const tink = Gfx.textInk(seg.tag, G.size, tfit);                              // ink box at full size (shrunk to the tag if it is too wide)
+    const tdx = (G.left + G.right) / 2 - w / 2 - (tink.left + tink.right) / 2;    // from the box's centre: the ink's centre on the tag's centre
+    const tdy = h / 2 - (G.top + G.bottom) / 2 - (tink.top + tink.bottom) / 2 + G.dy - shift;
+    Gfx.text(seg.tag, cx + tdx * k, cy + tdy * k, G.size * k, G.color, { maxWidth: tfit.maxWidth * k, alpha: 1 - ghost / 100 });
+    const T = H.title, B = H.body, left = T.boxLeft + T.dx + 1;                    // the heading's left ink edge, in sprite px
     const cap = Gfx.textInk('H', B.size, { align: 'left' }), capH = cap.top - cap.bottom;
     const capTop = G.bottom + (G.top - B.lineBottom);                              // sprite px from the top: first line's capitals start as far under the tag as the tag is under the line
-    const bodyText = t.row ? (t.row === 13 ? Text.t('bodyChance') : pattern ? '' : this.rowDescription(t.row))
-      : Text.t('body' + (t === 'heart' ? (this.hearts < 2 ? 'Broken' : 'Full') : t.code[0]));
-    this.hoverBodyLines(bodyText, B.size, (t === 'heart' || t.row ? B.right : B.rightDie) - left).forEach((line, i) => {
+    this.hoverBodyLines(seg.body, B.size, (wide ? B.right : B.rightDie) - left).forEach((line, i) => {
       const plain = line.replace(/<\/?[rc]>/g, ''), ink = Gfx.textInk(plain, B.size, { align: 'left', xScale: B.xScale });
-      const bx = -w / 2 + left - ink.left, by = h / 2 - (capTop + capH / 2 + i * B.pitch * capH);   // cap box centre of this line, from the box's centre
+      const bx = -w / 2 + left - ink.left, by = h / 2 - (capTop + capH / 2 + i * B.pitch * capH) - shift;   // cap box centre of this line, from the box's centre
       let pre = '';                                                                                  // pieces in red (<r>..</r>) are drawn one after the other
       line.split(/(<\/?[rc]>)/).reduce((red, part) => {
         if (part === '<r>' || part === '<c>') return part[1]; if (part === '</r>' || part === '</c>') return false;
         if (part) {
           const adv = pre ? Gfx.textInk(pre, B.size, { align: 'left', xScale: B.xScale }).width : 0;
-          Gfx.text(part, cx + (bx + adv) * k, cy + by * k, B.size * k, red === 'r' ? CFG.COLORS.cardAccent : red === 'c' ? H.accentColors[t.code[0]] : B.color, { alpha: 1 - ghost / 100, align: 'left', xScale: B.xScale });
+          Gfx.text(part, cx + (bx + adv) * k, cy + by * k, B.size * k, red === 'r' ? CFG.COLORS.cardAccent : red === 'c' ? (seg.accent || B.color) : B.color, { alpha: 1 - ghost / 100, align: 'left', xScale: B.xScale });
           pre += part;
         }
         return red;
@@ -747,7 +797,7 @@ class Game {
     });
   }
 
-  hoverTagKey(t) { return t.row ? 'tagCategory' : t === 'heart' ? (this.hearts < 2 ? 'tagBroken' : 'tagFull') : 'tag' + t.code[0]; }
+  hoverTagKey(t) { return t instanceof ShopItem ? 'tagItem' : t.row ? 'tagCategory' : t === 'heart' ? (this.hearts < 2 ? 'tagBroken' : 'tagFull') : 'tag' + t.code[0]; }
   hoverTagText(t) { return Text.t(this.hoverTagKey(t)); }
 
   heartHit(m) { return inRect(m, this.heart.x, this.heart.y, 67, 58.5); }
@@ -759,9 +809,18 @@ class Game {
       h.x = Math.abs(home.x - h.x) < 1 ? home.x : h.x + (home.x - h.x) * perStep(CFG.DIE_SLOT_LERP);
       h.y = Math.abs(home.y - h.y) < 1 ? home.y : h.y + (home.y - h.y) * perStep(CFG.DIE_SLOT_LERP);
     }
-    h.rot = lerp(h.rot, (h.x - h.oldX) / FRAME, perStep(0.2));   // tilt with horizontal speed, like the dice
-    h.oldX = h.x;
-    h.size = lerp(h.size, this.heartHit(this.mouse) ? CFG.HEART_HOVER_SIZE : 100, this.perReal(0.2));
+    this.tilt(h);
+    const over = this.heartHit(this.mouse);
+    h.size = lerp(h.size, over ? CFG.HEART_HOVER_SIZE : 100, this.perReal(0.2));
+    if (over && !h.hovered) h.wiggle = 0;               // the pointer just arrived: wiggle
+    h.hovered = over;
+    h.pulse += CFG.STEP / this.speed; h.wiggle += CFG.STEP / this.speed;   // both run in real time
+  }
+
+  /** Extra tilt (degrees) of the heart's hover wiggle: swings back and forth, dying down over CFG.HEART_WIGGLE.time seconds. */
+  heartWiggle() {
+    const W = CFG.HEART_WIGGLE, t = this.heart.wiggle / W.time;
+    return t >= 1 ? 0 : Math.sin(t * W.swings * 2 * Math.PI) * W.angle * (1 - t);
   }
 
   updateItem(it, dt) {
@@ -770,6 +829,7 @@ class Game {
     it.size = lerp(it.size, this.itemRestSize(it) * (hover ? 1.2 : 1), this.perReal(0.2));
     if (it.dragging) { it.x = this.mouse.x - it.grab.x; it.y = this.mouse.y - it.grab.y; }
     else { it.x = lerp(it.x, it.home.x, perStep(1 / 9)); it.y = lerp(it.y, it.home.y, perStep(1 / 9)); }
+    this.tilt(it);
   }
 
   /** While choosing a row, rows whose combo the scoring-row dice can't fill fade to gray (still clickable). */
@@ -845,8 +905,11 @@ class Game {
 
     if (this.notice) this.drawNotice(this.notice);
     if (shop) this.drawShop();
-    if (this.started) Gfx.sprite(this.hearts < 2 ? 'hud_heart_broken' : 'hud_heart', this.heart.x, this.heart.y, { size: this.heart.size, dir: 90 + this.heart.rot });   // on top so it can be dragged over everything
-    this.speedAlpha.forEach((a, i) => Gfx.sprite(['speed_slow', 'speed_normal', 'speed_fast'][i], 0, 0, { ghost: (1 - a) * 100 }));
+    if (this.started) {
+      const fx = this.dieFx(this.heart);
+      Gfx.sprite(this.hearts < 2 ? 'hud_heart_broken' : 'hud_heart', this.heart.x + fx.dx, this.heart.y + fx.dy, { size: this.heart.size * fx.scale, dir: 90 + this.heart.rot + fx.rot + this.heartWiggle() });
+    }   // on top so it can be dragged over everything
+    this.speedAlpha.forEach((a, i) => Gfx.sprite(['speed_slow', 'speed_normal', 'speed_fast'][i], CFG.SPEED_BUTTONS.dx, CFG.SPEED_BUTTONS.dy, { ghost: (1 - a) * 100 }));
     this.drawHoverInfo();
     if (this.phase === 'end') {                                                    // temporary game over screen: the frozen scene under a fading dark overlay
       const O = CFG.GAME_OVER, f = clamp(this.endTimer / O.seconds, 0, 1), ghost = (1 - f) * 100;
@@ -989,7 +1052,7 @@ class Game {
 
   /** Visual-only "counted" reaction: pushed into the distance (squash), then snaps back with a
    *  little overshoot, while shaking. Doesn't touch the die's real position. */
-  dieFx(d) {
+  dieFx(d) {                                              // d = a die, or the heart (anything with .pulse)
     const t = d.pulse / CFG.DIE_PULSE_TIME;
     if (t >= 1) return { scale: 1, dx: 0, dy: 0, rot: 0 };
     const dipEnd = 0.22;                                   // fraction of the time spent shrinking
@@ -1032,7 +1095,7 @@ class Game {
   drawShopPrices() {
     for (const it of this.items) {
       if (!it.type) continue;
-      const tag = it.kind === 'bucket' ? CFG.BUCKET_PRICE_TEXT : it.kind === 'die' ? CFG.DIE_ITEM.priceText : CFG.PRICE_TEXT;
+      const tag = it.kind === 'bucket' || it.kind === 'potion' ? CFG.BUCKET_PRICE_TEXT : it.kind === 'die' ? CFG.DIE_ITEM.priceText : CFG.PRICE_TEXT;
       const text = CFG.PRICE_TEXT.size;
       const affordable = this.gold >= it.price;
       Gfx.text('$' + it.price, it.home.x + tag.dx, it.home.y + tag.dy, text, CFG.COLORS.outline, { alpha: affordable ? 1 : 0.5 });   // stays put while the brush is dragged
@@ -1044,13 +1107,13 @@ class Game {
       if (!it.type) continue;
       const affordable = this.gold >= it.price;
       if (it.kind === 'die') {                          // same two layers as a real standard die (see drawDice)
-        const opt = { size: it.size, ghost: affordable ? 0 : 50 };
+        const opt = { size: it.size, ghost: affordable ? 0 : 50, dir: 90 + it.rot };
         Gfx.sprite('dice_bg_standard', it.x, it.y, opt);
         Gfx.sprite('dice_face_' + CFG.DIE_ITEM.face, it.x, it.y, opt);
         continue;
       }
-      const sprite = it.kind === 'bucket' ? CFG.BUCKET_SPRITES[it.type] : 'brush_' + it.type.toLowerCase();
-      Gfx.sprite(sprite, it.x, it.y + this.artDY(it), { size: it.size, ghost: affordable ? 0 : 50 });
+      const sprite = it.kind === 'potion' ? 'potion' : it.kind === 'bucket' ? CFG.BUCKET_SPRITES[it.type] : 'brush_' + it.type.toLowerCase();
+      Gfx.sprite(sprite, it.x, it.y + this.artDY(it), { size: it.size, ghost: affordable ? 0 : 50, dir: 90 + it.rot });
     }
     for (const [pos, price] of [[CFG.REROLL_POS, CFG.REROLL_PRICE], [CFG.DICE_REROLL_POS, CFG.DICE_REROLL_PRICE]]) {
       const can = this.gold >= price;
