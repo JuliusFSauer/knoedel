@@ -107,14 +107,15 @@ const Chalk = (() => {
   // ---------------------------------------------------------------------------------------
   const particles = [];
 
-  /** Splurts `count` chalk bits of the given die type ('S' | 'M' | 'A' | 'G' | 'E' | 'P' = pip brown) out of (x, y). */
+  /** Splurts `count` chalk bits of the given die type ('S' | 'M' | 'A' | 'G' | 'E' | 'P' = pip brown | 'J' = half standard, half mult) out of (x, y). */
   function burst(x, y, type, count, power = 1) {
     if (!sprites.S) build();
     for (let i = 0; i < count; i++) {
+      const kind = type === 'J' ? (i % 2 ? 'M' : 'S') : type;      // the joker's chalk: half in the standard die's colour, half in the Mult die's
       const angle = rnd(0, Math.PI * 2), speed = rnd(260, 820) * power;
       const dash = Math.random() < 0.3;
       particles.push({
-        canvas: pick(sprites[type][dash ? 'dash' : 'dot']), dash,
+        canvas: pick(sprites[kind][dash ? 'dash' : 'dot']), dash,
         x: x + Math.cos(angle) * 30, y: y + Math.sin(angle) * 30,
         vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed + 140,
         rot: rnd(0, Math.PI * 2), spin: rnd(-9, 9),

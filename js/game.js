@@ -52,6 +52,7 @@ class Die {
     this.primed = 0;                                    // >0 while it was recently dragged away from home
     this.dragging = false; this.grab = { x: 0, y: 0 };
     this.pulse = Infinity;                              // seconds since it was last counted while scoring
+    this.jokerAs = 0;                                   // a joker that is being scored: the number it turned into (0 = shows its jester again); jokerT = seconds since it started turning
   }
   get inScoringRow() { return this.slot >= CFG.HAND_SLOTS; }
   get code() { return this.faces[this.face - 1]; }
@@ -84,6 +85,7 @@ class Game {
     this.popups = [];
     this.shopMix = 0;                                   // 0 = main theme, 1 = shop theme
     this.items = CFG.SHOP_ITEMS.map(p => new ShopItem(p));
+    this.bg = { hue: 0, shade: 1 };                     // DEBUG: tint of the game background (Arrow keys)
     this.rowTargets = Array.from({ length: 17 }, (_, i) => ({ row: i }));   // one stable object per score card row (the hover info compares targets by identity)
     this.hoverInfo = { target: null, scale: 0, want: null, wait: 0 };        // the info box being shown (heart | die | null) and its pop-in scale 0..1
     this.heart = { x: CFG.HUD.heart.x, y: CFG.HUD.heart.y, size: 100, rot: 0, oldX: CFG.HUD.heart.x, pulse: Infinity, wiggle: Infinity, hovered: false, dragging: false, grab: { x: 0, y: 0 } };   // the HUD heart: a toy, it can be dragged around and springs back home
@@ -117,6 +119,12 @@ class Game {
     if (round <= T.length) return [...T[round - 1]];
     const f = 2 ** (round - T.length);
     return T[T.length - 1].map(v => v * f);
+  }
+
+  /** The upper section's bonus (amount and the total it takes) grows with the round's first line: x (this first line / round 1's first line), rounded the usual way (.5 up). */
+  get bonusRules() {
+    const f = this.lines[0] / CFG.ROUND_LINES[0][0], up = v => Math.round(v * f + 1e-9);
+    return { UPPER_BONUS_AT: up(CFG.UPPER_BONUS_AT), UPPER_BONUS: up(CFG.UPPER_BONUS) };
   }
 
   startRound() {
@@ -155,6 +163,11 @@ class Game {
   beginScoring(category) {
     this.selected = category;
     this.plan = Scoring.plan(this.scoringRowCodes(), category);
+    for (const { slot, to } of this.plan.jokers) {                          // jokers turn into the number they score as before the counting starts
+      const die = this.slots[CFG.HAND_SLOTS + slot];
+      if (die) { die.jokerAs = to; die.jokerT = 0; }
+    }
+    this.jokerWait = this.plan.jokers.length ? CFG.JOKER.shrink + CFG.JOKER.grow : 0;
     this.stepIndex = 0;
     this.score = 0;
     this.evalTimer = 0;
@@ -175,7 +188,7 @@ class Game {
     // every item is a brush or a bucket of one of the kinds in CFG.BRUSHES; buckets are pricier and much rarer
     const pool = Object.entries(CFG.BRUSHES).flatMap(([type, b]) => [
       { kind: 'brush',  type, price: b.price,                              weight: b.weight },
-      { kind: 'bucket', type, price: b.price * CFG.BUCKET_PRICE_FACTOR,    weight: b.weight * CFG.BUCKET_WEIGHT_FACTOR },
+      { kind: 'bucket', type, price: Math.round(b.price * CFG.BUCKET_PRICE_FACTOR),    weight: b.weight * CFG.BUCKET_WEIGHT_FACTOR },
     ]);
     const dieOffered = this.diceCount < CFG.HAND_SLOTS;  // an extra die can show up (at most once) while there is room in the hand
     if (dieOffered) pool.push({ kind: 'die', type: 'D', price: this.dieItemPrice, weight: CFG.DIE_ITEM.weight });
@@ -274,6 +287,9 @@ class Game {
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
     window.addEventListener('keydown', e => {
+      if (CFG.DEBUG && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.startsWith('Arrow')) {   // Left / Right: background hue, Up / Down: background brightness
+        e.preventDefault(); this.debugBackground(e.key); return;
+      }
       if (CFG.DEBUG && e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {   // Ctrl+Up / Ctrl+Down: game speed
         e.preventDefault(); this.debugChangeSpeed(e.key === 'ArrowUp' ? 1 : -1); return;
       }
@@ -421,6 +437,16 @@ class Game {
     return B.boxes.findIndex(([l, r, t, b]) => inRect(m, (l + r) / 2 - 960 + B.dx, 540 - (t + b) / 2 + B.dy, (r - l) / 2 + B.pad, (b - t) / 2 + B.pad));
   }
 
+  /** DEBUG (arrow keys): colour test for the game background only. Left / Right turn its hue by 5 degrees, Up / Down change its brightness by 5 %-points (shown for 3 s like the other debug notes). */
+  debugBackground(key) {
+    const B = this.bg;
+    if (key === 'ArrowLeft') B.hue = (B.hue - 5 + 360) % 360;
+    else if (key === 'ArrowRight') B.hue = (B.hue + 5) % 360;
+    else if (key === 'ArrowUp') B.shade = Math.min(3, Math.round((B.shade + 0.05) * 100) / 100);
+    else if (key === 'ArrowDown') B.shade = Math.max(0.1, Math.round((B.shade - 0.05) * 100) / 100);
+    this.debugNote = { text: `DEBUG: background hue ${B.hue}°, brightness ${Math.round(B.shade * 100)}%`, t: 0 };
+  }
+
   /** DEBUG (Ctrl+Up / Ctrl+Down): one speed level up or down (low 50% / regular 100% / high 300%). */
   debugChangeSpeed(dir) {
     this.speedLevel = clamp(this.speedLevel + dir, 0, CFG.GAME_SPEEDS.length - 1);
@@ -433,14 +459,14 @@ class Game {
     this.movesLeft = 1;
     if (chance) {                                        // Ctrl+Ü: Chance (row 13) is filled with the value of the third line
       this.card[13] = this.lines[2];
-      Scoring.updateTotals(this.card, CFG);
+      Scoring.updateTotals(this.card, this.bonusRules);
       this.debugNote = { text: `DEBUG: Chance = ${this.lines[2]}, the next scored move ends the round`, t: 0 };
     } else this.debugNote = { text: 'DEBUG: the next scored move ends the round', t: 0 };
   }
 
   /** DEBUG (Ctrl+Ö): every side of every die gets a random number and a random effect (plain / Add / Mult / Gold / Echo). */
   debugRandomFaces() {
-    const types = ['S', 'A', 'M', 'G', 'E'];
+    const types = ['S', 'A', 'M', 'G', 'E', 'J'];
     for (const d of this.dice) d.faces = d.faces.map(() => types[rand(0, types.length - 1)] + rand(1, 6));
     this.debugNote = { text: 'DEBUG: all faces of all dice randomised', t: 0 };
   }
@@ -463,7 +489,7 @@ class Game {
     this.time += dt;
     this.realTime += dt / this.speed;
     if (!this.started) return;
-    Scoring.updateTotals(this.card, CFG);
+    Scoring.updateTotals(this.card, this.bonusRules);
 
     switch (this.phase) {
       case 'score': this.updateScoring(dt); break;
@@ -472,7 +498,7 @@ class Game {
     }
 
     this.updateBar(dt);
-    this.dice.forEach(d => this.updateDie(d));
+    this.dice.forEach(d => { if (d.jokerAs) d.jokerT += dt; this.updateDie(d); });
     this.updateHeart();
     this.updateSpeedButtons(dt / this.speed);
     this.updateHoverInfo(dt);
@@ -486,6 +512,7 @@ class Game {
   }
 
   updateScoring(dt) {
+    if (this.jokerWait > 0) { this.jokerWait -= dt; return; }              // the jokers' turn into numbers comes first
     this.evalTimer += dt * CFG.EVAL_SPEED;
     if (this.evalTimer <= CFG.EVAL_STEP_SECONDS) return;
     this.evalTimer = 0;
@@ -521,9 +548,10 @@ class Game {
   updateScoreDone(dt) {
     this.evalTimer += dt * CFG.EVAL_SPEED;
     if (this.evalTimer <= this.doneDelay) return;
+    for (const d of this.dice) d.jokerAs = 0;                            // jokers show their jester again
     this.card[this.selected] = this.plan.value;
     this.bestRoll = Math.max(this.bestRoll, this.plan.value);
-    Scoring.updateTotals(this.card, CFG);
+    Scoring.updateTotals(this.card, this.bonusRules);
     const left = --this.movesLeft;
     if (left > 0) {
       if (left === CFG.MOVES_PER_ROUND - CFG.MID_SHOP_AFTER_MOVES) {      // halfway through the round: first shop
@@ -638,7 +666,7 @@ class Game {
     let d;
     if (i <= Scoring.UPPER) d = Text.t('descUpper', { n: i });
     else if (i === 14) d = Text.t('cardTotalDesc');
-    else if (i === 15) d = Text.t('cardBonusDesc', { bonus: CFG.UPPER_BONUS, at: CFG.UPPER_BONUS_AT });
+    else if (i === 15) d = Text.t('cardBonusDesc', { bonus: this.bonusRules.UPPER_BONUS, at: this.bonusRules.UPPER_BONUS_AT });
     else d = Text.t('cardGrandDesc');
     return d.replace(/<\/?[a-qs-z]+>/g, '').replace(/\s*\n\s*/g, ' ');   // keeps <r> (red)
   }
@@ -791,7 +819,7 @@ class Game {
       const n = Number(die.faces[side - 1][1]), [c, r] = place[side], x = cx + c * px * k, y = cy + (r * py + lift) * k;
       const type = die.faces[side - 1][0];                                          // S (plain) | A | M | G | E: the effect colours the background
       Gfx.sprite(type === 'S' ? 'hover_face_bg' : 'hover_face_bg_' + type, x, y, { size: 100 * k, ghost });
-      Gfx.sprite('hover_face_pips_' + n, x, y, { size: 100 * k, ghost });
+      Gfx.sprite(type === 'J' ? 'hover_face_pips_J' : 'hover_face_pips_' + n, x, y, { size: 100 * k, ghost });   // (a joker shows its jester, not its remembered number)
     }
   }
 
@@ -883,7 +911,7 @@ class Game {
 
   draw() {
     const m = this.mouse, shop = this.phase === 'shop';
-    Gfx.sprite('background', 0, 0);
+    Gfx.sprite('background', 0, 0, { hue: this.bg.hue, shade: this.bg.shade });   // (DEBUG: arrow keys change both)
     if (!this.started) { this.drawStartScreen(); this.drawDebugNote(); return; }
     if (shop) this.drawShopPrices();                    // price tags sit on the very back layer, behind everything else
 
@@ -1028,7 +1056,7 @@ class Game {
   /** Row names (greyed out while the dice can't fill the row) and descriptions, printed on the text-free card. */
   drawCardText() {
     const C = CFG.CARD_TEXT, ink = CFG.COLORS.cardText, accent = CFG.COLORS.cardAccent;
-    const bonusAt = { bonus: CFG.UPPER_BONUS, at: CFG.UPPER_BONUS_AT };
+    const bonusAt = { bonus: this.bonusRules.UPPER_BONUS, at: this.bonusRules.UPPER_BONUS_AT };
     const rows = [];
     for (let i = 1; i <= 13; i++) {
       const cat = Scoring.CATEGORIES[i];
@@ -1056,14 +1084,21 @@ class Game {
   }
 
   drawDice() {
-    const BG = { S: 'dice_bg_standard', M: 'dice_bg_mult', A: 'dice_bg_add', G: 'dice_bg_gold', E: 'dice_bg_echo' };
+    const BG = { S: 'dice_bg_standard', M: 'dice_bg_mult', A: 'dice_bg_add', G: 'dice_bg_gold', E: 'dice_bg_echo', J: 'dice_bg_joker' };
     const order = this.dice.filter(d => this.dieVisible(d));
     if (CFG.DRAGGED_DIE_ON_TOP) order.sort((a, b) => (a.dragging - b.dragging));
     for (const d of order) {
       const code = d.code, fx = this.dieFx(d);
       const opt = { size: d.size * fx.scale, dir: 90 + d.rot + fx.rot };
       Gfx.sprite(BG[code[0]], d.x + fx.dx, d.y + fx.dy, opt);
-      Gfx.sprite('dice_face_' + code[1], d.x + fx.dx, d.y + fx.dy, { ...opt, brightness: code[0] === 'M' || code[0] === 'E' ? 50 : 0 });
+      let face = 'dice_face_' + code[1], grow = 1;
+      if (code[0] === 'J') {                                                  // a joker shows its jester; while it is scored the jester shrinks away and the number it counts as grows in its place
+        const J = CFG.JOKER, t = d.jokerAs ? d.jokerT : -1;
+        if (t < 0) face = 'dice_face_joker';
+        else if (t < J.shrink) { face = 'dice_face_joker'; grow = 1 - (t / J.shrink) ** 2; }                                    // ease-in
+        else { face = 'dice_face_' + d.jokerAs; const u = Math.min(1, (t - J.shrink) / J.grow); grow = 1 - (1 - u) ** 2; }      // ease-out
+      }
+      if (grow > 0) Gfx.sprite(face, d.x + fx.dx, d.y + fx.dy, { ...opt, size: opt.size * grow, brightness: code[0] === 'M' || code[0] === 'E' ? 50 : 0 });
     }
   }
 

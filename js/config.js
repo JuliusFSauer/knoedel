@@ -36,28 +36,29 @@ const CFG = {
   ],
 
   BAR_OVERSHOOT: 1.1,           // the bar always ends at this x the value of the last line (360 -> 396)
-  UPPER_BONUS_AT: 63,
+  UPPER_BONUS_AT: 63,           // the upper section's bonus in round 1: +UPPER_BONUS for a total of at least UPPER_BONUS_AT. Later rounds scale both with the round's first line (rounded as usual), see Game.bonusRules
   UPPER_BONUS: 35,
 
   // --- shop ---
   // price = usual price, weight = relative chance of appearing in the shop
   BRUSHES: {
     M: { name: 'Mult (red)',     price: 11, weight: 1 },
-    A: { name: 'Add (blue)',     price: 8,  weight: 1 },
+    A: { name: 'Add (blue)',     price: 7,  weight: 1 },
     G: { name: 'Gold',           price: 9,  weight: 1 },
     E: { name: 'Echo (purple)',  price: 8,  weight: 1 },
+    J: { name: 'Joker (striped)', price: 10, weight: 1 },
     L: { name: 'Lucky (colourful)', price: 7, weight: 1 },
   },
   PRICE_VARIATION: 1,           // each brush is usual price -1, +0 or +1 with equal chance
   // Paint buckets: one for every brush kind above, same effect but on ALL six sides of a die (a lucky bucket picks a
   // random effect for every side). Same price variation as brushes.
-  BUCKET_PRICE_FACTOR: 4,       // usual price = this x the usual price of the brush of the same kind
+  BUCKET_PRICE_FACTOR: 4.5,     // usual price = this x the usual price of the brush of the same kind (rounded to whole dollars, .5 up)
   BUCKET_WEIGHT_FACTOR: 0.25,   // chance of appearing = this x the weight of the brush of the same kind
-  BUCKET_SPRITES: { M: 'bucket_m', A: 'bucket_a', G: 'bucket_g', E: 'bucket_e', L: 'bucket_l' },
+  BUCKET_SPRITES: { M: 'bucket_m', A: 'bucket_a', G: 'bucket_g', E: 'bucket_e', J: 'bucket_j', L: 'bucket_l' },
   BUCKET_ART_DY: 22,            // buckets are taller than brushes: their art (and hit box) sits this much higher than the item's resting spot...
   BUCKET_PRICE_TEXT: { dx: -65, dy: -140 },   // ...which leaves room for the price tag below it (PRICE_TEXT is for brushes)
   BURST_BUCKET: 44,             // chalk bits when a bucket paints a die (a brush: BURST_EFFECT)
-  LUCKY_TYPES: ['A', 'M', 'G', 'E'],   // what a lucky brush can turn a face into (never plain)
+  LUCKY_TYPES: ['A', 'M', 'G', 'E', 'J'],   // what a lucky brush can turn a face into (never plain)
   PRICE_TEXT: { dx: -65, dy: -112, size: 285.6 },   // price tag position relative to the brush's resting spot, % text size
   // An extra die as a shop item (never more than one per shop, never once the hand holds CFG.HAND_SLOTS dice). Its icon is
   // the standard die showing `face`, drawn `scale` x as big as a die in the hand. Dropping it on `drop` buys it and the real
@@ -73,7 +74,7 @@ const CFG = {
   POTION: { price: 40, weight: 1.5 / 8 },   // 1.5 x the extra die's weight (1/8)
   TILT_MAX: 30,                 // dice, heart and shop items tilt with their horizontal speed, never more than this many degrees either way
   // The ladybug sticker: dropped on a die it adds 1 pip to the showing side (6 becomes 1). Price = `price` +/- PRICE_VARIATION; weight like a brush's (one kind of paint = 1).
-  STICKER: { price: 8, weight: 1 },
+  STICKER: { price: 7, weight: 1 },
   REROLL_PRICE: 5,              // re-roll the brushes
   SHOP_ITEMS: [{ x: -700, y: 240 }, { x: -340, y: 240 }, { x: -700, y: -240 }, { x: -340, y: -240 }],
   REROLL_POS: { x: -480, y: 0 },
@@ -116,7 +117,7 @@ const CFG = {
     pattern: { span: 0.6, y: 153, centreX: 208.5, faceCentre: { x: 331, y: 171 }, idleGhost: 60 }, gap: 12.6, nearHome: 15, hideLerp: 0.36, dieInset: 40, heartTip: { dx: -0.5, dy: -50.5 }, heart: { x: 955, y: 393 },
     // colour of the red tag per tag text (key = the Text key of the tag); a missing entry keeps the sprite's own red
     // colour of the <c>..</c> parts of the body text per face type (the tag's colour; Mult's red is the sprite's own)
-    accentColors: { A: '#7070a3', M: '#c0483e', G: '#d58d27', E: '#743583', P: '#c0483e' },   // P: the potion's "heart" (the red of the tag sprite)
+    accentColors: { A: '#7070a3', M: '#c0483e', G: '#d58d27', E: '#743583', J: '#cb6556', P: '#c0483e' },   // P: the potion's "heart" (the red of the tag sprite)
     // two-segment panel ('hover_info_tall_buy', shop paint): the second line is this many sprite px below the first (149 = 204 - 55, measured), with its tag and text arranged the same way under it
     segment2: 149,
     // the last segment of a shop item's box ('hover_info_buy' / 'hover_info_tall_buy'): no tag, just the buying instructions, centred between the last line and the panel's inside bottom edge.
@@ -124,7 +125,7 @@ const CFG = {
     buy: { line: 84, inside: 11.5, up: 2, lines: 2 },   // up: the text block sits this much higher than centred; lines: it is centred as if it had at least this many lines (so a one-line text starts where a two-line one does)
     luckySeconds: 8,            // the lucky tag's colours go once around the colour wheel in this many (real) seconds
     itemPad: 18,                // shop paint / potion: their pictures reach this much past the hit box, so the box keeps this much more distance
-    tagColors: { tagS: '#7d4c32', tagA: '#7070a3', tagG: '#d58d27', tagE: '#743583' },
+    tagColors: { tagS: '#7d4c32', tagA: '#7070a3', tagG: '#d58d27', tagE: '#743583', tagJ: '#cb6556' },
     // heading above the line: HUD caption font (Bevan) and colour. Measured on the 'hover_info' sprite in its own px (from its top left): the inside of the panel starts at `top`, the line's top edge is at `line`.
     // The text is scaled until the empty space between its ink and the panel's inside edge above equals `gap`, the empty space between its ink and the line below (≈ the 5 px gap of "Balance" over its brown field), and it is
     // centred between the two. Its left ink edge sits on `boxLeft`, the left ink edge of the red bar (x in 'hover_info_bar'). `scale` then shrinks that size (0.85 = 15% smaller; the text stays centred, so both gaps grow equally) and `dx` moves it right (stage px) from the red bar's edge. If it is wider than maxWidth it shrinks to fit (gaps then grow).
@@ -150,6 +151,8 @@ const CFG = {
   DRAGGED_DIE_ON_TOP: true,     // original drew dice in index order even while dragging
 
   // --- timing ---
+  // A joker die turning into the number it scores as (when scoring starts): its picture shrinks (ease-in) in `shrink` seconds, shows the number, and grows back (ease-out) in `grow` seconds. Game time.
+  JOKER: { shrink: 0.18, grow: 0.27 },
   EVAL_SPEED: 1.3,              // scoring sequence speed (1 = original)
   EVAL_STEP_SECONDS: 0.6,       // delay between scoring steps
   SCORE_DONE_SECONDS: 1,        // pause after a move is scored

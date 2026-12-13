@@ -8,6 +8,7 @@
  *    G = gold          -> adds its number, then earns $5
  *    M = multiplier    -> adds its number, then multiplies the running score by 1 + 0.1 * number
  *    E = echo          -> adds its number, says "Again" (no points), then adds its number a second time
+ *    J = joker         -> its number is only remembered (for when it is painted over); when scored it counts as the number that suits the category best, see resolve()
  */
 const Scoring = (() => {
   const CATEGORIES = [
@@ -37,12 +38,37 @@ const Scoring = (() => {
     return false;
   }
 
-  /** Do the dice in `row` satisfy the combo of `category`? (Upper rows and Chance always do.) */
-  function fits(row, category) {
-    if (category <= UPPER) return true;
+  /** Jokers: every joker in `row` becomes a number that suits `category`. If several numbers (or combinations of numbers) work, the highest is taken (the highest total for several jokers);
+   *  where nothing is required (Chance, a combo the other dice already fill) that is a 6; in the upper section a joker is the number of the row.
+   *  Returns { ok, row, jokers } where row has every joker's number replaced (the type stays 'J') and jokers = [{ slot, to }]; ok is false if the dice can't fill the category. */
+  function resolve(row, category) {
+    const slots = [];
+    row.forEach((code, slot) => { if (code && code[0] === 'J') slots.push(slot); });
     const counts = [0, 0, 0, 0, 0, 0, 0];
-    row.forEach(code => { if (code) counts[Number(code[1])] += code[0] === 'E' && ECHO_COUNTS_FOR_COMBOS ? 2 : 1; });
-    return CATEGORIES[category].valid(counts);
+    row.forEach(code => { if (code && code[0] !== 'J') counts[Number(code[1])] += code[0] === 'E' && ECHO_COUNTS_FOR_COMBOS ? 2 : 1; });
+    const done = pick => {
+      const out = row.slice();
+      slots.forEach((slot, i) => { out[slot] = 'J' + pick[i]; });
+      return { ok: true, row: out, jokers: slots.map((slot, i) => ({ slot, to: pick[i] })) };
+    };
+    if (category <= UPPER) return done(slots.map(() => category));
+    const valid = CATEGORIES[category].valid;
+    if (!slots.length) return { ok: valid(counts), row, jokers: [] };
+    let best = null, bestSum = -1;
+    const pick = [];
+    (function fill(i, max) {                                    // numbers in falling order (equal totals: the first one found = the highest numbers first)
+      if (i === slots.length) {
+        if (valid(counts) && pick.reduce((a, b) => a + b, 0) > bestSum) { best = pick.slice(); bestSum = best.reduce((a, b) => a + b, 0); }
+        return;
+      }
+      for (let n = max; n >= 1; n--) { pick[i] = n; counts[n]++; fill(i + 1, n); counts[n]--; }
+    })(0, 6);
+    return best ? done(best) : { ok: false, row, jokers: [] };
+  }
+
+  /** Do the dice in `row` satisfy the combo of `category`? (Upper rows and Chance always do; jokers take the numbers that fit.) */
+  function fits(row, category) {
+    return resolve(row, category).ok;
   }
 
   /** Works out everything that happens when `category` is scored with the dice in the
@@ -52,7 +78,9 @@ const Scoring = (() => {
     const cat = CATEGORIES[category];
 
     // Combo rows are judged on all dice first. If the dice don't qualify, nothing is counted at all.
-    if (!fits(row, category)) return { steps: [], valid: false, failText: cat.fail, score: 0, value: 0 };
+    const res = resolve(row, category);
+    if (!res.ok) return { steps: [], valid: false, failText: cat.fail, score: 0, value: 0, jokers: [] };
+    row = res.row;                                       // from here on the jokers are the numbers they turned into
 
     const steps = [];
     let score = 0;
@@ -82,7 +110,7 @@ const Scoring = (() => {
     // the combo's multiplier works on the exact running score (nothing is rounded along the way); only the final result is rounded UP
     score *= cat.mult || 1;
     // tiny epsilon so float noise (13.000000000000002) doesn't ceil up a point
-    return { steps, valid: true, score, value: Math.ceil(score - 1e-9) };
+    return { steps, valid: true, score, value: Math.ceil(score - 1e-9), jokers: res.jokers };
   }
 
   /** Fills in the derived scorecard rows (14 = upper total, 15 = bonus, 16 = grand total). */
@@ -96,7 +124,7 @@ const Scoring = (() => {
     card[16] = total;
   }
 
-  const api = { CATEGORIES, UPPER, GOLD_PAYOUT, fits, plan, updateTotals };
+  const api = { CATEGORIES, UPPER, GOLD_PAYOUT, fits, resolve, plan, updateTotals };
   if (typeof module !== 'undefined') module.exports = api;
   return api;
 })();
